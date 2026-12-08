@@ -31,9 +31,10 @@ disappear from the TESK API, so leave its clients time to read them.
 
 With both `KEEP_FAILED_PVC` and `TASK_TTL_SECONDS` set, a kept PVC, and
 its files, now go with the task after the TTL, where they used to stay
-until you deleted them. To keep them longer, copy the files out, raise the
-TTL, or delete the task's job with `kubectl delete job <task>
---cascade=orphan`, which keeps the task's jobs and PVC.
+until you deleted them. To keep them longer, before the TTL has passed,
+copy the files out, or delete the task's job with `kubectl delete job
+<task> --cascade=orphan`, which keeps the task's jobs and PVC without an
+owner, for you to delete by hand; or raise the TTL for later tasks.
 
 PVCs of tasks that started before the upgrade have no owner, and the TTL
 applies only to tasks that started with it. To list the PVCs, with
@@ -51,18 +52,19 @@ To free the PVC of a finished task, delete the task: its taskmaster's job
 Kubernetes deletes with it unless the job is gone already, and the PVC, if
 the taskmaster didn't delete it. The task disappears from the TESK API.
 
-The commands skip a task whose taskmaster's job hasn't ended, as deleting
-a running task would stop it:
+The commands (for Bash) skip a task whose taskmaster's job exists and
+hasn't ended, as deleting a running task would stop it; for a task whose
+taskmaster's job is gone already, they delete what is left:
 
 ```bash
 NAMESPACE=tesk
 TASK=task-0123abcd
-# The conditions of the taskmaster's job; empty while it runs, or if it's gone
-STATE="$(kubectl get job "${TASK}" -n "${NAMESPACE}" --ignore-not-found \
-  -o jsonpath='{.status.conditions[?(@.status=="True")].type}')"
-if kubectl get job "${TASK}" -n "${NAMESPACE}" >/dev/null 2>&1 \
-  && ! grep -qwE 'Complete|Failed' <<<"${STATE}"; then
-  echo "${TASK} is still running: not deleted"
+# The conditions of the taskmaster's job that hold (none while it runs), or
+# the error: NotFound if it's gone
+STATE="$(kubectl get job "${TASK}" -n "${NAMESPACE}" \
+  -o jsonpath='{.status.conditions[?(@.status=="True")].type}' 2>&1)"
+if ! grep -qwE 'Complete|Failed|NotFound' <<<"${STATE}"; then
+  echo "${TASK} is running, or its job can't be read: not deleted"
 else
   kubectl delete job "${TASK}" -n "${NAMESPACE}" --ignore-not-found
   kubectl delete job -n "${NAMESPACE}" -l "taskmaster-name=${TASK}" --ignore-not-found

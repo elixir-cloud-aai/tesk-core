@@ -45,8 +45,10 @@ FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5
 
 # The base image's packages upgraded too, so that fixes that Alpine ships
 # before a new image of the pinned tag (e.g. of busybox or OpenSSL) reach
-# the image, which the scans require
-RUN apk upgrade --no-cache && apk add --no-cache python3
+# the image, which the scans require. Without the packages' scripts: their
+# programs and links are those of the base image already, and busybox's
+# would add a user `klogd` with UID 100, the UID that the image runs as
+RUN apk upgrade --no-cache --no-scripts && apk add --no-cache python3
 
 RUN --mount=from=builder,source=/tmp,target=/tmp/build \
   --mount=from=uv,source=/uv,target=/usr/local/bin/uv \

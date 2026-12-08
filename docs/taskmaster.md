@@ -393,9 +393,10 @@ owner. The admission plugin `OwnerReferencesPermissionEnforcement` (on by
 default in OpenShift) lets only those who may delete an object set its
 owner references: `delete` on `jobs` and `persistentvolumeclaims`, which
 the taskmaster's role of TESK's Helm chart grants. To delete a task by
-hand, delete its taskmaster's job with `kubectl delete job <task>`, or through the API with the propagation
-policy `Background` or `Foreground`: a `batch/v1` job deleted through the
-API without a policy leaves the jobs it owns behind.
+hand, delete its taskmaster's job with `kubectl delete job <task>`, or
+through the API with the propagation policy `Background` or
+`Foreground`: a `batch/v1` job deleted through the API without a policy
+leaves the jobs and the PVC it owns behind.
 
 By default, nothing deletes the jobs. With `TASK_TTL_SECONDS` set to a
 whole number of seconds, the taskmaster sets `ttlSecondsAfterFinished` on
