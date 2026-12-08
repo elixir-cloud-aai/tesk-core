@@ -36,7 +36,8 @@ outputs, volumes and resources.
    `cpu_cores` need a `LimitRange` with a default CPU limit.
 3. If the task has outputs, it runs the filer again
    (`<task>-outputs-filer`) to upload them. It then deletes the PVC, if
-   there is one. Volumes need no filer: their directories on the PVC are
+   there is one; Kubernetes frees it once the task's pods are deleted (see
+   below). Volumes need no filer: their directories on the PVC are
    created when the executors start, and their contents aren't uploaded.
 
 The filer jobs have the label `taskmaster-name: <task>`, as the executor
@@ -106,22 +107,32 @@ This uses the role's existing permissions (`list` on `pods`, `get` on
 
 The PVC is also deleted when the taskmaster stops on a cancelled task, also
 one cancelled before the taskmaster started. Kubernetes frees the PVC's
-storage only once no pod refers to it: until the task's jobs, and so their
+storage only once no pod refers to it, also no pod that ended
+(`kubernetes.io/pvc-protection`): until the task's jobs, and so their
 pods, are deleted, the PVC stays `Terminating`, as after a task that
-completed. The jobs stay until they are deleted, by hand or after a TTL
-(see [Deleting finished tasks](#deleting-finished-tasks)). To keep the PVCs
-of tasks that don't complete, e.g. to inspect their files, set
-`KEEP_FAILED_PVC` to `true`; then delete them yourself. Tasks that
-complete delete their PVC either way.
+completed, and still counts against the namespace's storage quota
+(`requests.storage`). The jobs, with the executors' logs and exit codes
+that the TESK API reports, stay until they are deleted, by hand or after a
+TTL (see [Deleting finished tasks](#deleting-finished-tasks)). In a
+namespace with a storage quota, set `TASK_TTL_SECONDS`: without it, the
+PVCs of finished tasks fill the quota, and new tasks fail to create theirs.
+To keep the PVCs of tasks that don't complete, e.g. to inspect their files,
+set `KEEP_FAILED_PVC` to `true`; then delete them yourself, or let the TTL
+delete them with the task. Tasks that complete delete their PVC either
+way.
 
-An error deleting the PVC is logged, also a request that times out (after
-5 seconds to connect or 30 seconds to answer, per attempt of the Kubernetes
-client); the taskmaster goes on as it would
-(e.g. stops, or ends a completed task). An unexpected error of the
-taskmaster itself fails its pod and keeps the PVC, as a retry of the pod
-reuses it; if every retry fails, the PVC is left behind. An interrupt
-(`SIGINT` or `SIGTERM`, see below) keeps it too, except a `SIGTERM` on a
-cancelled task, which deletes it like any other cancellation.
+The PVC is owned by the taskmaster's job, like the task's jobs
+(`ownerReferences`, see [Deleting finished tasks](#deleting-finished-tasks)),
+so deleting the taskmaster's job deletes the PVC too, whatever the
+taskmaster did. An error deleting the PVC is logged, also a request that
+times out (after 5 seconds to connect or 30 seconds to answer, per attempt
+of the Kubernetes client); the taskmaster goes on as it would (e.g. stops,
+or ends a completed task). An unexpected error of the taskmaster itself
+fails its pod and keeps the PVC, as a retry of the pod reuses it; if every
+retry fails, the PVC stays until the taskmaster's job is deleted. An
+interrupt (`SIGINT` or `SIGTERM`, see below) keeps it too, except a
+`SIGTERM` on a cancelled task, which deletes it like any other
+cancellation.
 
 A job counts as failed when Kubernetes sets its condition `Failed`, or
 `FailureTarget`, which Kubernetes 1.31 and later set first; it counts as
@@ -342,8 +353,8 @@ credentials come from a Kubernetes secret (see [Filer](filer.md#ftp)).
 | `FILER_HTTP_TIMEOUT` | Timeout of the filer's HTTP(S) requests (not FTP or S3), in seconds, for connecting and each read (see [Filer](filer.md#https)); passed on to the filer; 300 if unset. |
 | `STORAGE_CLASS_NAME` | Storage class of the task's PVC; the cluster's default if unset. |
 | `TESK_MAX_QUEUE_SECONDS` | Seconds after which a pod that the scheduler can't place, or a job whose pod Kubernetes doesn't create for a reason that can resolve (e.g. a used-up quota), ends the task with `SYSTEM_ERROR` (see [What it does](#what-it-does)), from 1 to 2147483647; unset or empty waits forever. Other values log an error and wait forever. Pods that Kubernetes refuses for good end the task without it, if the taskmaster may list events. |
-| `TASK_TTL_SECONDS` | Seconds after which Kubernetes deletes the taskmaster's finished job, and with it the task's jobs (`ttlSecondsAfterFinished`; see [Deleting finished tasks](#deleting-finished-tasks)), from 0 to 2147483647; unset or empty keeps them. Other values log an error and set no TTL. |
-| `KEEP_FAILED_PVC` | `true` keeps the PVC of a task that doesn't complete (a job failed, or the task was cancelled); unset, empty or `false` deletes it (see above). Other values log a warning and delete it. |
+| `TASK_TTL_SECONDS` | Seconds after which Kubernetes deletes the taskmaster's finished job, and with it the task's jobs and PVC (`ttlSecondsAfterFinished`; see [Deleting finished tasks](#deleting-finished-tasks)), from 0 to 2147483647; unset or empty keeps them. Other values log an error and set no TTL. |
+| `KEEP_FAILED_PVC` | `true` keeps the PVC of a task that doesn't complete (a job failed, or the task was cancelled), until the taskmaster's job is deleted, by hand or after `TASK_TTL_SECONDS`; unset, empty or `false` deletes it (see above). Other values log a warning and delete it. |
 | `FILER_POD_SECURITY_CONTEXT`, `FILER_SECURITY_CONTEXT` | Security context of the filer's pod and of its container, as JSON objects; each replaces its whole default (repeat the default fields that you want to keep, see [Pod security](filer.md#pod-security)), and `{}` leaves it out. Unset or empty values keep the defaults; values that aren't JSON objects, or whose fields or types don't fit Kubernetes' `PodSecurityContext` or `SecurityContext`, log an error and keep them too. |
 | `FILER_RESOURCES` | Resource requests and limits of the filer's container, as a JSON object that replaces the whole default `{"requests": {"cpu": "100m", "memory": "128Mi"}, "limits": {"cpu": "1", "memory": "512Mi"}}` (see [Filer](filer.md#resources)), with every quantity as a JSON string in Kubernetes' notation (`"1"`, not `1`); `{}` sets none, so that a `LimitRange` of the namespace applies. Unset or empty values keep the default; values that aren't JSON objects, whose fields or types don't fit Kubernetes' `ResourceRequirements`, with resources that a container can't have (other than `cpu`, `memory`, `ephemeral-storage`, `hugepages-<size>` and `<domain>/<name>`), quantities that aren't valid, or a request above its limit, log an error and keep it too. |
 | `TESK_FTP_USERNAME`, `TESK_FTP_PASSWORD` | FTP credentials, passed on to the filer: as references to the secret `TESK_FTP_SECRET_NAME` if that is set, otherwise as values in the filer's job, with a warning. |
@@ -369,33 +380,38 @@ them would break existing deployments.
 
 ## Deleting finished tasks
 
-The filer and executor jobs that the taskmaster creates are owned by the
-taskmaster's job (`ownerReferences`): when that job is deleted, Kubernetes
-deletes them and their pods too. The taskmaster takes the job's name and
-UID from its pod's labels (`batch.kubernetes.io/job-name` and
+The filer and executor jobs and the PVC that the taskmaster creates are
+owned by the taskmaster's job (`ownerReferences`): when that job is
+deleted, Kubernetes deletes them and their pods too, and so frees the
+PVC's storage. The taskmaster takes the job's name and UID from its pod's
+labels (`batch.kubernetes.io/job-name` and
 `batch.kubernetes.io/controller-uid`, or `job-name` and `controller-uid`
-before Kubernetes 1.27); without them (e.g. outside a pod), the jobs get no
-owner. The references don't block the owner's deletion
-(`blockOwnerDeletion` isn't set), so they need no permission beyond
-creating jobs. To delete a task by hand, delete its taskmaster's job with
-`kubectl delete job <task>`, or through the API with the propagation
-policy `Background` or `Foreground`: a `batch/v1` job deleted through the
-API without a policy leaves the jobs it owns behind.
+before Kubernetes 1.27); without them (e.g. outside a pod), the jobs and
+the PVC get no owner. The references don't block the owner's deletion
+(`blockOwnerDeletion` isn't set), so they need no permission on the
+owner. The admission plugin `OwnerReferencesPermissionEnforcement` (on by
+default in OpenShift) lets only those who may delete an object set its
+owner references: `delete` on `jobs` and `persistentvolumeclaims`, which
+the taskmaster's role of TESK's Helm chart grants. To delete a task by
+hand, delete its taskmaster's job with `kubectl delete job <task>`, or
+through the API with the propagation policy `Background` or
+`Foreground`: a `batch/v1` job deleted through the API without a policy
+leaves the jobs and the PVC it owns behind.
 
 By default, nothing deletes the jobs. With `TASK_TTL_SECONDS` set to a
 whole number of seconds, the taskmaster sets `ttlSecondsAfterFinished` on
 its own job when it starts, also for a task that is cancelled before it
 runs. Kubernetes then deletes the job that many seconds after it finished
-(completed or failed), and with it the task's jobs and pods. This needs
-`patch` on `jobs`; an error is logged, and the task runs without a TTL.
+(completed or failed), and with it the task's jobs, pods and PVC. This
+needs `patch` on `jobs`; an error is logged, and the task runs without a
+TTL. The TTL is what bounds the storage of finished tasks: their PVCs stay
+`Terminating`, and count against a storage quota, until their pods are
+gone (see [What it does](#what-it-does)).
 
-Some objects of a task aren't owned by its job, and stay:
-
-- the ConfigMap with the task's JSON that the TESK API creates for the
-  taskmaster (named after the task);
-- a PVC that `KEEP_FAILED_PVC` keeps;
-- the PVC of a task whose taskmaster failed unexpectedly (see
-  [What it does](#what-it-does)).
+The ConfigMap with the task's JSON that the TESK API creates for the
+taskmaster (named after the task) isn't owned by its job, and stays. So
+do the PVCs of tasks that started with an older taskmaster, whose PVCs
+have no owner (see [Upgrading](upgrading.md#pvcs-go-with-their-task)).
 
 TESK keeps no database: the TESK API reads tasks from their jobs. A task
 whose jobs are deleted is gone: it no longer shows in `ListTasks`, and

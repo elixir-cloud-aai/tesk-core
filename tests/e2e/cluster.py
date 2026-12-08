@@ -303,21 +303,33 @@ class Task:
         job = self.job(suffix)
         return job is None or job.metadata.deletion_timestamp is not None
 
-    def pvc_gone(self) -> bool:
-        """Tell whether the task's PVC is deleted, or being deleted.
+    def pvc(self) -> Any:
+        """Read the task's PVC.
 
         Returns:
-            Whether it is gone.
+            The PVC, or None if it doesn't exist.
         """
         try:
-            pvc = self.core.read_namespaced_persistent_volume_claim(
+            return self.core.read_namespaced_persistent_volume_claim(
                 self.name + "-pvc", self.namespace
             )
         except ApiException as ex:
             if ex.status == 404:
-                return True
+                return None
             raise
-        return pvc.metadata.deletion_timestamp is not None
+
+    def pvc_gone(self) -> bool:
+        """Tell whether the task's PVC is deleted, or being deleted.
+
+        Kubernetes keeps a deleted PVC `Terminating` while pods that mount
+        it exist, also pods that ended (`kubernetes.io/pvc-protection`): the
+        task's pods go only with its jobs.
+
+        Returns:
+            Whether it is gone.
+        """
+        pvc = self.pvc()
+        return pvc is None or pvc.metadata.deletion_timestamp is not None
 
     def delete(self) -> None:
         """Delete the taskmaster's job, with it the task's jobs, and the PVC.
