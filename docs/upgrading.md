@@ -29,9 +29,16 @@ needs no new permission. In a namespace with a storage quota, set
 storage of finished tasks, e.g. to a day (`86400`): deleted tasks
 disappear from the TESK API, so leave its clients time to read them.
 
+With both `KEEP_FAILED_PVC` and `TASK_TTL_SECONDS` set, a kept PVC, and
+its files, now go with the task after the TTL, where they used to stay
+until you deleted them. To keep them longer, copy the files out, raise the
+TTL, or delete the task's job with `kubectl delete job <task>
+--cascade=orphan`, which keeps the task's jobs and PVC.
+
 PVCs of tasks that started before the upgrade have no owner, and the TTL
-applies only to tasks that started with it. To list the task PVCs, with
-whether they are being deleted and their owner:
+applies only to tasks that started with it. To list the PVCs, with
+whether they are being deleted and their owner (those of tasks are named
+`task-<id>-pvc`):
 
 ```bash
 NAMESPACE=tesk
@@ -44,18 +51,24 @@ To free the PVC of a finished task, delete the task: its taskmaster's job
 Kubernetes deletes with it unless the job is gone already, and the PVC, if
 the taskmaster didn't delete it. The task disappears from the TESK API.
 
+The commands skip a task whose taskmaster's job hasn't ended, as deleting
+a running task would stop it:
+
 ```bash
 NAMESPACE=tesk
 TASK=task-0123abcd
-# Only for a finished task: COMPLETIONS 1/1, or STATUS Complete or Failed
-kubectl get job "${TASK}" -n "${NAMESPACE}" --ignore-not-found
-kubectl delete job "${TASK}" -n "${NAMESPACE}" --ignore-not-found
-kubectl delete job -n "${NAMESPACE}" -l "taskmaster-name=${TASK}" --ignore-not-found
-kubectl delete pvc "${TASK}-pvc" -n "${NAMESPACE}" --ignore-not-found --wait=false
+# The conditions of the taskmaster's job; empty while it runs, or if it's gone
+STATE="$(kubectl get job "${TASK}" -n "${NAMESPACE}" --ignore-not-found \
+  -o jsonpath='{.status.conditions[?(@.status=="True")].type}')"
+if kubectl get job "${TASK}" -n "${NAMESPACE}" >/dev/null 2>&1 \
+  && ! grep -qwE 'Complete|Failed' <<<"${STATE}"; then
+  echo "${TASK} is still running: not deleted"
+else
+  kubectl delete job "${TASK}" -n "${NAMESPACE}" --ignore-not-found
+  kubectl delete job -n "${NAMESPACE}" -l "taskmaster-name=${TASK}" --ignore-not-found
+  kubectl delete pvc "${TASK}-pvc" -n "${NAMESPACE}" --ignore-not-found --wait=false
+fi
 ```
-
-Deleting a running task this way stops it: its taskmaster fails without
-its jobs and PVC.
 
 ## 0.13.0
 

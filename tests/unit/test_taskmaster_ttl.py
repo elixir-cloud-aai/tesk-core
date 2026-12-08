@@ -298,6 +298,39 @@ def test_new_pvc_without_owner() -> None:
 
 
 @patch("tesk_core.taskmaster.PVC.delete", autospec=True)
+@patch("tesk_core.taskmaster.PVC.create", autospec=True)
+@patch(
+    "tesk_core.taskmaster.Job.run_to_completion",
+    autospec=True,
+    return_value="Complete",
+)
+def test_run_task_pvc_owned(
+    mock_run: MagicMock,
+    mock_create: MagicMock,
+    mock_delete: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Test that the claim that a task creates is owned, like its jobs.
+
+    Args:
+        mock_run: The mocked run of a job.
+        mock_create: The mocked creation of the claim.
+        mock_delete: The mocked deletion of the claim.
+        monkeypatch: The fixture that restores the module state afterwards.
+    """
+    monkeypatch.setattr(taskmaster, "owner_references", [OWNER])
+    with (RESOURCES / "inputFile.json").open() as fh:
+        data: dict[str, Any] = json.load(fh)
+
+    run_task(data, "filer_name", "filer_version")
+
+    mock_create.assert_called_once()
+    created = mock_create.call_args.args[0]
+    assert created.name == "task-1000-pvc"
+    assert created.spec["metadata"]["ownerReferences"] == [OWNER]
+
+
+@patch("tesk_core.taskmaster.PVC.delete", autospec=True)
 @patch("tesk_core.taskmaster.PVC.create")
 @patch(
     "tesk_core.taskmaster.Job.run_to_completion",

@@ -388,10 +388,12 @@ labels (`batch.kubernetes.io/job-name` and
 `batch.kubernetes.io/controller-uid`, or `job-name` and `controller-uid`
 before Kubernetes 1.27); without them (e.g. outside a pod), the jobs and
 the PVC get no owner. The references don't block the owner's deletion
-(`blockOwnerDeletion` isn't set), so they need no permission beyond
-creating and deleting jobs and PVCs (which admission plugins such as
-OpenShift's `OwnerReferencesPermissionEnforcement` check). To delete a task by hand, delete its taskmaster's job with
-`kubectl delete job <task>`, or through the API with the propagation
+(`blockOwnerDeletion` isn't set), so they need no permission on the
+owner. The admission plugin `OwnerReferencesPermissionEnforcement` (on by
+default in OpenShift) lets only those who may delete an object set its
+owner references: `delete` on `jobs` and `persistentvolumeclaims`, which
+the taskmaster's role of TESK's Helm chart grants. To delete a task by
+hand, delete its taskmaster's job with `kubectl delete job <task>`, or through the API with the propagation
 policy `Background` or `Foreground`: a `batch/v1` job deleted through the
 API without a policy leaves the jobs it owns behind.
 
