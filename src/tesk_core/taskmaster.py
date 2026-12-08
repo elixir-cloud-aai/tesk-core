@@ -351,6 +351,11 @@ def generate_mounts(data: dict[str, Any], pvc: PVC) -> list[dict[str, Any]]:
 def new_pvc(data: dict[str, Any]) -> PVC:
     """Describe the task's claim, `<task>-pvc` of the task's disk size.
 
+    The claim gets the owner references of `init_own_job`, like the task's
+    jobs: Kubernetes deletes it with the taskmaster's job (by hand or after
+    `TASK_TTL_SECONDS`), also if the taskmaster never deleted it, e.g. after
+    it failed unexpectedly on every attempt of its pod.
+
     Args:
         data: The task.
 
@@ -358,7 +363,12 @@ def new_pvc(data: dict[str, Any]) -> PVC:
         The claim, not created yet.
     """
     task_name = data["executors"][0]["metadata"]["labels"]["taskmaster-name"]
-    return PVC(task_name + "-pvc", data["resources"]["disk_gb"], args.namespace)
+    return PVC(
+        task_name + "-pvc",
+        data["resources"]["disk_gb"],
+        args.namespace,
+        owner_references=owner_references,
+    )
 
 
 def task_pvc(data: dict[str, Any]) -> PVC | None:
@@ -1242,15 +1252,15 @@ def max_queue_seconds() -> int | None:
 
 
 def init_own_job() -> None:
-    """Make the taskmaster's job own the task's jobs, and set its TTL.
+    """Make the taskmaster's job own the task's jobs and claim; set its TTL.
 
-    The jobs that the taskmaster creates (`new_job`) get an owner reference
-    to its job, with the job's name and UID from its pod's labels (no API
-    call, so that every attempt of the pod sets it): Kubernetes deletes them,
-    and their pods, with it. With `TASK_TTL_SECONDS`, sets the job's
-    `ttlSecondsAfterFinished`, so that Kubernetes deletes it that many
-    seconds after it finished; an error is logged, not raised, and the task
-    runs without a TTL, as before.
+    The jobs and the claim that the taskmaster creates (`new_job`,
+    `new_pvc`) get an owner reference to its job, with the job's name and
+    UID from its pod's labels (no API call, so that every attempt of the pod
+    sets it): Kubernetes deletes them, and the jobs' pods, with it. With
+    `TASK_TTL_SECONDS`, sets the job's `ttlSecondsAfterFinished`, so that
+    Kubernetes deletes it that many seconds after it finished; an error is
+    logged, not raised, and the task runs without a TTL, as before.
     """
     global owner_references  # noqa: PLW0603 -- module state of the run
     labels = read_pod_labels()

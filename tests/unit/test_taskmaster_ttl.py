@@ -11,7 +11,13 @@ from kubernetes.client.rest import ApiException
 import pytest
 
 from tesk_core import taskmaster
-from tesk_core.taskmaster import init_own_job, new_job, run_task, task_ttl_seconds
+from tesk_core.taskmaster import (
+    init_own_job,
+    new_job,
+    new_pvc,
+    run_task,
+    task_ttl_seconds,
+)
 
 RESOURCES = Path(__file__).parent / "resources"
 # As the Downward API writes them (see `test_taskmaster_cancel.py`), with
@@ -260,6 +266,35 @@ def test_new_job_without_owner() -> None:
     job = new_job({"metadata": {}}, "task-1234-ex-00")
 
     assert "ownerReferences" not in job.body["metadata"]
+
+
+def test_new_pvc_owned(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Test that the task's claim is owned by the taskmaster's job.
+
+    So that deleting the job (by hand or after `TASK_TTL_SECONDS`) deletes
+    the claim with it, also after the taskmaster failed unexpectedly.
+
+    Args:
+        monkeypatch: The fixture that restores the module state afterwards.
+    """
+    monkeypatch.setattr(taskmaster, "owner_references", [OWNER])
+    with (RESOURCES / "inputFile.json").open() as fh:
+        data: dict[str, Any] = json.load(fh)
+
+    pvc = new_pvc(data)
+
+    assert pvc.spec["metadata"]["ownerReferences"] == [OWNER]
+    assert (pvc.name, pvc.namespace) == ("task-1000-pvc", "tesk")
+
+
+def test_new_pvc_without_owner() -> None:
+    """Test that without owner references, the claim gets none."""
+    with (RESOURCES / "inputFile.json").open() as fh:
+        data: dict[str, Any] = json.load(fh)
+
+    pvc = new_pvc(data)
+
+    assert "ownerReferences" not in pvc.spec["metadata"]
 
 
 @patch("tesk_core.taskmaster.PVC.delete", autospec=True)
