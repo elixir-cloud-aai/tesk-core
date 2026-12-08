@@ -8,26 +8,16 @@ to the filer.
 
 ### PVCs go with their task
 
-The taskmaster deletes a task's PVC when the task ends, but Kubernetes
-frees it only once no pod mounts it, also no pod that ended
-(`kubernetes.io/pvc-protection`). The task's executor and filer pods stay
-with their jobs, which hold the executors' logs and exit codes for the
-TESK API, so the PVC stays `Terminating`, and counts against the
-namespace's storage quota, until the jobs are deleted. Without
-`TASK_TTL_SECONDS`, nothing deletes them: the PVCs of finished tasks
-accumulate until the quota is used up, and new tasks fail to create their
-PVC (`403 Forbidden: exceeded quota`) and end with `SYSTEM_ERROR`
-([#177](https://github.com/elixir-cloud-aai/tesk-core/issues/177)).
-
 The task's PVC is now owned by the taskmaster's job, like its filer and
 executor jobs, so deleting that job, by hand or after `TASK_TTL_SECONDS`,
 frees the PVC too, also the PVC of a taskmaster that failed unexpectedly or
 that `KEEP_FAILED_PVC` keeps (see
-[Deleting finished tasks](taskmaster.md#deleting-finished-tasks)). This
-needs no new permission. In a namespace with a storage quota, set
-`TASK_TTL_SECONDS` (`taskTtlSeconds` of TESK's Helm chart) to bound the
-storage of finished tasks, e.g. to a day (`86400`): deleted tasks
-disappear from the TESK API, so leave its clients time to read them.
+[Deleting finished tasks](taskmaster.md#deleting-finished-tasks);
+[#179](https://github.com/elixir-cloud-aai/tesk-core/issues/179)). This
+needs no new permission. The PVC of a finished task still stays
+`Terminating`, and counts against a storage quota, until the task's jobs
+are deleted (see [What it does](taskmaster.md#what-it-does) for why, and
+for `TASK_TTL_SECONDS` in namespaces with a storage quota).
 
 With both `KEEP_FAILED_PVC` and `TASK_TTL_SECONDS` set, a kept PVC, and
 its files, now go with the task after the TTL, where they used to stay
@@ -59,12 +49,17 @@ taskmaster's job is gone already, they delete what is left:
 ```bash
 NAMESPACE=tesk
 TASK=task-0123abcd
-# The conditions of the taskmaster's job that hold (none while it runs), or
-# the error: NotFound if it's gone
-STATE="$(kubectl get job "${TASK}" -n "${NAMESPACE}" \
-  -o jsonpath='{.status.conditions[?(@.status=="True")].type}' 2>&1)"
-if ! grep -qwE 'Complete|Failed|NotFound' <<<"${STATE}"; then
-  echo "${TASK} is running, or its job can't be read: not deleted"
+ENDED=no
+if STATE="$(kubectl get job "${TASK}" -n "${NAMESPACE}" \
+  -o jsonpath='{.status.conditions[?(@.status=="True")].type}' 2>&1)"; then
+  # The conditions of the taskmaster's job that hold: none while it runs
+  grep -qwE 'Complete|Failed' <<<"${STATE}" && ENDED=yes
+else
+  # Only a job that is gone; other errors (e.g. Forbidden) skip the task
+  grep -q '(NotFound)' <<<"${STATE}" && ENDED=yes
+fi
+if [ "${ENDED}" != yes ]; then
+  echo "${TASK} is running, or its job can't be read: not deleted (${STATE})"
 else
   kubectl delete job "${TASK}" -n "${NAMESPACE}" --ignore-not-found
   kubectl delete job -n "${NAMESPACE}" -l "taskmaster-name=${TASK}" --ignore-not-found

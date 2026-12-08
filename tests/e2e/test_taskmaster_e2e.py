@@ -81,26 +81,18 @@ def test_failing_executor(run_task: Callable[..., Task]) -> None:
     assert task.job("-ex-01") is None
 
 
-def test_deleting_task_frees_pvc(
-    run_task: Callable[..., Task], batch: client.BatchV1Api
-) -> None:
-    """Test that the PVC goes with the taskmaster's job, if nothing deleted it.
+def assert_pvc_goes_with_task(task: Task, batch: client.BatchV1Api) -> None:
+    """Assert that a PVC that nothing deleted goes with the taskmaster's job.
 
     The PVC is owned by the taskmaster's job, like the task's jobs, so that
     deleting the job (by hand or after `TASK_TTL_SECONDS`) deletes the PVC
-    too, also one that the taskmaster didn't delete: here, one that
-    `KEEP_FAILED_PVC` keeps, as for a taskmaster that failed unexpectedly.
-    The PVC is gone for good, not left `Terminating`, once the pods that
+    too. It is gone for good, not left `Terminating`, once the pods that
     mount it are gone with their jobs.
+
+    Args:
+        task: The task, which has ended without deleting its PVC.
+        batch: The client of the batch API.
     """
-    task = run_task(
-        ["exit 3"],
-        inputs=[{"path": "/data/in/a.txt", "type": "FILE", "content": "a"}],
-        env={"KEEP_FAILED_PVC": "true"},
-    )
-
-    assert task.wait_finished() == "Complete", task.logs()
-
     pvc = task.pvc()
     assert pvc is not None
     assert pvc.metadata.deletion_timestamp is None
@@ -113,6 +105,42 @@ def test_deleting_task_frees_pvc(
         body=client.V1DeleteOptions(propagation_policy="Background"),
     )
     task.wait(lambda: task.pvc() is None, "the PVC to be gone")
+
+
+def test_deleting_task_frees_kept_pvc(
+    run_task: Callable[..., Task], batch: client.BatchV1Api
+) -> None:
+    """Test that a PVC that `KEEP_FAILED_PVC` keeps goes with the task."""
+    task = run_task(
+        ["exit 3"],
+        inputs=[{"path": "/data/in/a.txt", "type": "FILE", "content": "a"}],
+        env={"KEEP_FAILED_PVC": "true"},
+    )
+
+    assert task.wait_finished() == "Complete", task.logs()
+
+    assert_pvc_goes_with_task(task, batch)
+
+
+def test_deleting_task_frees_pvc_of_failed_taskmaster(
+    run_task: Callable[..., Task], batch: client.BatchV1Api
+) -> None:
+    """Test that the PVC of a taskmaster that failed unexpectedly goes too.
+
+    The executor requests more CPU than its limit, so that Kubernetes
+    rejects its job (422): the taskmaster fails with that error after it
+    created the PVC, without deleting it, and its job fails (no retries).
+    """
+    task = run_task(
+        ["true"],
+        inputs=[{"path": "/data/in/a.txt", "type": "FILE", "content": "a"}],
+        resources={"requests": {"cpu": "200m"}, "limits": {"cpu": "100m"}},
+    )
+
+    assert task.wait_finished() == "Failed", task.logs()
+    assert task.job("-ex-00") is None
+
+    assert_pvc_goes_with_task(task, batch)
 
 
 def test_executor_ignoring_error(
