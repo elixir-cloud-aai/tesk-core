@@ -43,7 +43,10 @@ RUN --mount=from=uv,source=/uv,target=/usr/local/bin/uv \
 # dependencies, offline; then check that they meet each other's requirements
 FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
 
-RUN apk add --no-cache python3
+# The base image's packages upgraded too, so that fixes that Alpine ships
+# before a new image of the pinned tag (e.g. of busybox or OpenSSL) reach
+# the image, which the scans require
+RUN apk upgrade --no-cache && apk add --no-cache python3
 
 RUN --mount=from=builder,source=/tmp,target=/tmp/build \
   --mount=from=uv,source=/uv,target=/usr/local/bin/uv \
