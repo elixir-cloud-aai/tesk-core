@@ -4,6 +4,59 @@ Changes that operators must act on when they upgrade the taskmaster and the
 filer. Upgrade both images together: the taskmaster passes the settings on
 to the filer.
 
+## Unreleased
+
+### PVCs go with their task
+
+The taskmaster deletes a task's PVC when the task ends, but Kubernetes
+frees it only once no pod mounts it, also no pod that ended
+(`kubernetes.io/pvc-protection`). The task's executor and filer pods stay
+with their jobs, which hold the executors' logs and exit codes for the
+TESK API, so the PVC stays `Terminating`, and counts against the
+namespace's storage quota, until the jobs are deleted. Without
+`TASK_TTL_SECONDS`, nothing deletes them: the PVCs of finished tasks
+accumulate until the quota is used up, and new tasks fail to create their
+PVC (`403 Forbidden: exceeded quota`) and end with `SYSTEM_ERROR`
+([#177](https://github.com/elixir-cloud-aai/tesk-core/issues/177)).
+
+The task's PVC is now owned by the taskmaster's job, like its filer and
+executor jobs, so deleting that job, by hand or after `TASK_TTL_SECONDS`,
+frees the PVC too, also the PVC of a taskmaster that failed unexpectedly or
+that `KEEP_FAILED_PVC` keeps (see
+[Deleting finished tasks](taskmaster.md#deleting-finished-tasks)). This
+needs no new permission. In a namespace with a storage quota, set
+`TASK_TTL_SECONDS` (`taskTtlSeconds` of TESK's Helm chart) to bound the
+storage of finished tasks, e.g. to a day (`86400`): deleted tasks
+disappear from the TESK API, so leave its clients time to read them.
+
+PVCs of tasks that started before the upgrade have no owner, and the TTL
+applies only to tasks that started with it. To list the task PVCs, with
+whether they are being deleted and their owner:
+
+```bash
+NAMESPACE=tesk
+kubectl get pvc -n "${NAMESPACE}" -o \
+  custom-columns='NAME:.metadata.name,DELETING:.metadata.deletionTimestamp,OWNER:.metadata.ownerReferences[0].name'
+```
+
+To free the PVC of a finished task, delete the task: its taskmaster's job
+(named as the PVC, without `-pvc`), the jobs labelled with the task, which
+Kubernetes deletes with it unless the job is gone already, and the PVC, if
+the taskmaster didn't delete it. The task disappears from the TESK API.
+
+```bash
+NAMESPACE=tesk
+TASK=task-0123abcd
+# Only for a finished task: COMPLETIONS 1/1, or STATUS Complete or Failed
+kubectl get job "${TASK}" -n "${NAMESPACE}" --ignore-not-found
+kubectl delete job "${TASK}" -n "${NAMESPACE}" --ignore-not-found
+kubectl delete job -n "${NAMESPACE}" -l "taskmaster-name=${TASK}" --ignore-not-found
+kubectl delete pvc "${TASK}-pvc" -n "${NAMESPACE}" --ignore-not-found --wait=false
+```
+
+Deleting a running task this way stops it: its taskmaster fails without
+its jobs and PVC.
+
 ## 0.13.0
 
 ### Tasks whose pods can't be created end
