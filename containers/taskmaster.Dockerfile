@@ -6,10 +6,10 @@
 # uv, to export the locked requirements (`uv.lock`), build the wheel and
 # install both; mounted into the steps that use it only. Pinned by digest, as
 # the base image; Dependabot updates the tags and digests together
-FROM ghcr.io/astral-sh/uv:0.13.8@sha256:5cc1805e2426484abca4ad46ea783bab281fdb225fd82d8ce6d66a81254bac85 AS uv
+FROM ghcr.io/astral-sh/uv:0.13.13@sha256:b22461f453ec935bce4a4c3f81f6a0b108868936a28d19ba268187a561bb27af AS uv
 
 # Builder: the wheel of the package, and the locked runtime requirements
-FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS builder
+FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS builder
 
 RUN apk add --no-cache python3 git
 
@@ -41,7 +41,7 @@ RUN --mount=from=uv,source=/uv,target=/usr/local/bin/uv \
 # Install: the locked requirements, checked against their hashes, as wheels
 # only and without resolving anything else, then the package without its
 # dependencies, offline; then check that they meet each other's requirements
-FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
 
 # The base image's packages upgraded too, so that fixes that Alpine ships
 # before a new image of the pinned tag (e.g. of busybox or OpenSSL) reach
