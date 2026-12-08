@@ -81,6 +81,40 @@ def test_failing_executor(run_task: Callable[..., Task]) -> None:
     assert task.job("-ex-01") is None
 
 
+def test_deleting_task_frees_pvc(
+    run_task: Callable[..., Task], batch: client.BatchV1Api
+) -> None:
+    """Test that the PVC goes with the taskmaster's job, if nothing deleted it.
+
+    The PVC is owned by the taskmaster's job, like the task's jobs, so that
+    deleting the job (by hand or after `TASK_TTL_SECONDS`) deletes the PVC
+    too, also one that the taskmaster didn't delete: here, one that
+    `KEEP_FAILED_PVC` keeps, as for a taskmaster that failed unexpectedly.
+    The PVC is gone for good, not left `Terminating`, once the pods that
+    mount it are gone with their jobs.
+    """
+    task = run_task(
+        ["exit 3"],
+        inputs=[{"path": "/data/in/a.txt", "type": "FILE", "content": "a"}],
+        env={"KEEP_FAILED_PVC": "true"},
+    )
+
+    assert task.wait_finished() == "Complete", task.logs()
+
+    pvc = task.pvc()
+    assert pvc is not None
+    assert pvc.metadata.deletion_timestamp is None
+    owners = [(ref.kind, ref.name, ref.uid) for ref in pvc.metadata.owner_references]
+    assert owners == [("Job", task.name, task.job().metadata.uid)]
+    # As the TTL controller deletes it
+    batch.delete_namespaced_job(
+        task.name,
+        task.namespace,
+        body=client.V1DeleteOptions(propagation_policy="Background"),
+    )
+    task.wait(lambda: task.pvc() is None, "the PVC to be gone")
+
+
 def test_executor_ignoring_error(
     run_task: Callable[..., Task], core: client.CoreV1Api
 ) -> None:
