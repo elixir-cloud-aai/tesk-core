@@ -11,6 +11,7 @@ import pytest
 
 from tesk_core import filer, path
 from tesk_core.filer import OUTPUT_LOGS_MARKER, output_file_logs, output_file_url
+from tesk_core.transput import url_for_output_log
 
 
 @pytest.fixture
@@ -185,7 +186,22 @@ def test_too_many_files(
         (
             {"path": "/out/", "url": "https://h/up/?t=1", "type": "DIRECTORY"},
             "a dir/x.txt",
-            ("https://h/up/a%20dir/x.txt?t=1", "/out/a dir/x.txt"),
+            ("https://h/up/a%20dir/x.txt", "/out/a dir/x.txt"),
+        ),
+        (
+            {"path": "/out/c.txt", "url": "https://h/c?t=1", "type": "FILE"},
+            "",
+            ("https://h/c", "/out/c.txt"),
+        ),
+        (
+            {
+                "path": "/data/*/out.txt",
+                "path_prefix": "/data",
+                "url": "https://h/res?t=1",
+                "type": "FILE",
+            },
+            "s1/out.txt",
+            ("https://h/res/s1/out.txt", "/data/s1/out.txt"),
         ),
         (
             {"path": "/out", "url": "s3://b/up/", "type": "DIRECTORY"},
@@ -225,12 +241,39 @@ def test_output_file_url(
 ) -> None:
     """Test that a file's URL and path are derived as the upload does.
 
+    Except that the URL leaves out the query of an HTTP(S) output.
+
     Args:
         output: The output.
         relative: The file's path below the output's.
         expected: The URL and the path.
     """
     assert output_file_url(output, relative) == expected
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("https://h/a?X-Amz-Signature=x&t=1", "https://h/a"),
+        ("HTTP://user:pw@h:8080/a?t=1", "http://h:8080/a"),
+        ("https://user:pw@h/a?t=1#f?t=2", "https://h/a"),
+        ("ftp://user:pw@h:21/a", "ftp://h:21/a"),
+        ("ftp://h/a?b", "ftp://h/a?b"),
+        ("s3://user:pw@b/a?t=1", "s3://b/a?t=1"),
+        # As given, also where parsing and joining the URL would change it
+        ("s3://b/a?t=1", "s3://b/a?t=1"),
+        ("s3://b/a?", "s3://b/a?"),
+        ("/out/a?b", "/out/a?b"),
+    ],
+)
+def test_url_for_output_log(url: str, expected: str) -> None:
+    """Test that credentials are left out, and the `?` of other schemes kept.
+
+    Args:
+        url: The URL of an output.
+        expected: The URL for the output file logs.
+    """
+    assert url_for_output_log(url) == expected
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads any directory")

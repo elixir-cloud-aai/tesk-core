@@ -8,7 +8,7 @@ import os
 import re
 from types import TracebackType
 from typing import BinaryIO, ClassVar, Literal
-from urllib.parse import unquote_plus, urlparse, urlsplit, urlunsplit
+from urllib.parse import unquote_plus, urldefrag, urlparse, urlsplit, urlunsplit
 
 
 def url_for_log(url: str) -> str:
@@ -26,6 +26,29 @@ def url_for_log(url: str) -> str:
     parts = urlsplit(url)
     netloc = parts.netloc.rpartition("@")[2]
     return urlunsplit(parts._replace(netloc=netloc, query=""))
+
+
+def url_for_output_log(url: str) -> str:
+    """Strip an output's URL for the task's output file logs.
+
+    Leaves out the user info and, for HTTP(S), the query string, which can
+    hold a signature or token that allows uploads, and the fragment. Other
+    schemes keep `?` and what follows, as given: it needn't be a query there
+    (S3 keys can contain `?`).
+
+    Args:
+        url: The URL.
+
+    Returns:
+        The URL without user info and, for HTTP(S), without query string and
+        fragment.
+    """
+    parts = urlsplit(url)
+    if parts.scheme in {"http", "https"}:
+        return url_for_log(urldefrag(url).url)
+    user_info, _, netloc = parts.netloc.rpartition("@")
+    # As given without user info: `urlunsplit` drops, e.g., a final `?`
+    return urlunsplit(parts._replace(netloc=netloc)) if user_info else url
 
 
 # URLs in free text: a scheme, `://`, and anything up to whitespace, quotes
