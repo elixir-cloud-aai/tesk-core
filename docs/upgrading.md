@@ -28,7 +28,7 @@ ignore the variable, so it can be set first. Deployments without S3 need no
 changes.
 
 The secret stays an optional volume: if no secret of that name exists, the
-filer starts without `/aws`, and its `s3://` transfers fail for lack of
+filer starts with an empty `/aws`, and its `s3://` transfers fail for lack of
 credentials. Check the name when you set it.
 
 ### PVCs go with their task
