@@ -252,7 +252,8 @@ endpoint and credentials from `/aws/config` and `/aws/credentials`
 (`AWS_CONFIG_FILE`, `AWS_SHARED_CREDENTIALS_FILE`). The taskmaster mounts
 them from the keys `config` and `credentials` of the Kubernetes secret that
 `TESK_S3_SECRET_NAME` names (see [Taskmaster](taskmaster.md#environment-variables));
-without it, the filer gets no S3 credentials. For example, for an
+without it, the filer gets no S3 credentials (the two variables still
+point at `/aws`, where no files exist). For example, for an
 S3-compatible store:
 
 ```ini title="config"

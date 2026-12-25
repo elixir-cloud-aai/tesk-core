@@ -16,12 +16,20 @@ task whenever it existed in the namespace, also one created for another
 purpose. Without `TESK_S3_SECRET_NAME`, filers now get no S3 credentials,
 and `s3://` inputs and outputs fail.
 
-To keep S3, set `TESK_S3_SECRET_NAME` before you upgrade (with TESK's Helm
-chart, a version that sets it for `storage: s3`, from
-[TESK#369](https://github.com/elixir-cloud-aai/TESK/pull/369) on; or set
-`tesk.api.taskmaster.environment.TESK_S3_SECRET_NAME` of the TESK API
-yourself, for example to `aws-secret`). Earlier taskmasters ignore the
-variable, so it can be set first. Deployments without S3 need no changes.
+To keep S3, set `TESK_S3_SECRET_NAME` before you upgrade. TESK's Helm chart
+sets it to `aws-secret` for `storage: s3` in the chart release after 0.5.2,
+with [TESK#369](https://github.com/elixir-cloud-aai/TESK/pull/369): with
+the chart, upgrade the chart to that release first, as chart 0.5.2 and older
+have no value for it. Without the chart, set the TESK API's property
+`tesk.api.taskmaster.environment.TESK_S3_SECRET_NAME` yourself, for example
+to `aws-secret` (environment variable
+`TESK_API_TASKMASTER_ENVIRONMENT_TESK_S3_SECRET_NAME`). Earlier taskmasters
+ignore the variable, so it can be set first. Deployments without S3 need no
+changes.
+
+The secret stays an optional volume: if no secret of that name exists, the
+filer starts without `/aws`, and its `s3://` transfers fail for lack of
+credentials. Check the name when you set it.
 
 ### PVCs go with their task
 
