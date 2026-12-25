@@ -252,9 +252,13 @@ endpoint and credentials from `/aws/config` and `/aws/credentials`
 (`AWS_CONFIG_FILE`, `AWS_SHARED_CREDENTIALS_FILE`). The taskmaster mounts
 them from the keys `config` and `credentials` of the Kubernetes secret that
 `TESK_S3_SECRET_NAME` names (see [Taskmaster](taskmaster.md#environment-variables));
-without it, the filer gets no S3 credentials (the two variables still
-point at `/aws`, where no files exist). For example, for an
-S3-compatible store:
+without it, the taskmaster gives the filer no S3 credentials (the two
+variables still point at `/aws`, where no files exist). boto3 still looks
+for credentials in the rest of its default chain, for example the
+instance metadata of the node, as it did before when no secret was
+mounted: block the instance metadata service for task pods (for example
+with a network policy) unless every task may use the node's role. For
+example, for an S3-compatible store:
 
 ```ini title="config"
 [default]
