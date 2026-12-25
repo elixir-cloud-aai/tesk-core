@@ -6,6 +6,23 @@ to the filer.
 
 ## Unreleased
 
+### S3 secret only when named
+
+The taskmaster mounts the S3 secret into the filer only if
+`TESK_S3_SECRET_NAME` names it, and mounts the secret of that name
+([#185](https://github.com/elixir-cloud-aai/tesk-core/issues/185)).
+Earlier taskmasters mounted the secret `aws-secret` into the filer of every
+task whenever it existed in the namespace, also one created for another
+purpose. Without `TESK_S3_SECRET_NAME`, filers now get no S3 credentials,
+and `s3://` inputs and outputs fail.
+
+To keep S3, set `TESK_S3_SECRET_NAME` before you upgrade (with TESK's Helm
+chart, a version that sets it for `storage: s3`, from
+[TESK#369](https://github.com/elixir-cloud-aai/TESK/pull/369) on; or set
+`tesk.api.taskmaster.environment.TESK_S3_SECRET_NAME` of the TESK API
+yourself, for example to `aws-secret`). Earlier taskmasters ignore the
+variable, so it can be set first. Deployments without S3 need no changes.
+
 ### PVCs go with their task
 
 The task's PVC is now owned by the taskmaster's job, like its filer and

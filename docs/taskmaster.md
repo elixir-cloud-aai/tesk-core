@@ -361,10 +361,8 @@ credentials come from a Kubernetes secret (see [Filer](filer.md#ftp)).
 | `TESK_FTP_SECRET_NAME` | Name of the secret with the FTP credentials (keys `username` and `password`), which the filer's job then references instead of holding the credentials (see [Filer](filer.md#ftp)). |
 | `TESK_FTP_HOSTS` | Hosts that the filer sends the FTP credentials to, passed on to the filer with them (see [Filer](filer.md#ftp)). |
 | `NETRC_SECRET_NAME` | Name of a secret with a `.netrc` file (key `.netrc`), mounted into the filer for HTTP(S) and FTP credentials. |
+| `TESK_S3_SECRET_NAME` | Name of a secret with the S3 configuration and credentials (keys `config` and `credentials`), mounted into the filer at `/aws` (see [Filer](filer.md#s3)); unset or blank mounts no S3 secret. |
 | `HOST_BASE_PATH`, `CONTAINER_BASE_PATH`, `TRANSFER_PVC_NAME` | The shared volume of the `file:` protocol, passed on to the filer (see [Filer](filer.md#shared-volume-file)). |
-
-The taskmaster also mounts the secret `aws-secret` into the filer, if it
-exists, for S3 (see [Filer](filer.md#s3)).
 
 The taskmaster checks only the fields and types of the JSON settings (with
 Kubernetes clients from 37, as in the images), not their values: the API
