@@ -26,7 +26,11 @@ class PVC:
     volume_mounts: list[dict[str, Any]]
 
     def __init__(
-        self, name: str = "task-pvc", size_gb: int = 1, namespace: str = "default"
+        self,
+        name: str = "task-pvc",
+        size_gb: int = 1,
+        namespace: str = "default",
+        owner_references: list[dict[str, str]] | None = None,
     ) -> None:
         """Describe the claim; `create` creates it.
 
@@ -37,12 +41,17 @@ class PVC:
             name: Name of the claim.
             size_gb: Requested storage, in GiB.
             namespace: Namespace of the claim.
+            owner_references: Owners of the claim (e.g. the taskmaster's
+                job), with which Kubernetes deletes it; none if empty.
         """
         self.name = name
+        metadata: dict[str, Any] = {"name": name}
+        if owner_references:
+            metadata["ownerReferences"] = list(owner_references)
         self.spec: dict[str, Any] = {
             "apiVersion": "v1",
             "kind": "PersistentVolumeClaim",
-            "metadata": {"name": name},
+            "metadata": metadata,
             "spec": {
                 "accessModes": ["ReadWriteOnce"],
                 "resources": {"requests": {"storage": str(size_gb) + "Gi"}},

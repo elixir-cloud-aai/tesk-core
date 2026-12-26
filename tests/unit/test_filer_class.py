@@ -3,9 +3,21 @@
 import os
 from unittest.mock import patch
 
+import pytest
+
 from tesk_core import path
 from tesk_core.filer_class import Filer
 from tesk_core.Util import pprint
+
+
+@pytest.fixture(autouse=True)
+def no_s3_secret(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Unset the name of the S3 secret, so that no S3 volume is mounted.
+
+    Args:
+        monkeypatch: The fixture that restores the environment afterwards.
+    """
+    monkeypatch.delenv("TESK_S3_SECRET_NAME", raising=False)
 
 
 @patch("tesk_core.path.HOST_BASE_PATH", "/home/tfga/workspace/cwl-tes")
@@ -74,7 +86,6 @@ class TestFilerClassEnv:
                 "mountPath": path.CONTAINER_BASE_PATH,
             },
             {"name": "tmp", "mountPath": "/tmp"},
-            {"mountPath": "/aws", "name": "s3-conf", "readOnly": True},
         ]
 
         assert f.getVolumes() == [
@@ -83,17 +94,6 @@ class TestFilerClassEnv:
                 "persistentVolumeClaim": {"claimName": "transfer-pvc"},
             },
             {"name": "tmp", "emptyDir": {}},
-            {
-                "name": "s3-conf",
-                "secret": {
-                    "secretName": "aws-secret",
-                    "items": [
-                        {"key": "credentials", "path": "credentials"},
-                        {"key": "config", "path": "config"},
-                    ],
-                    "optional": True,
-                },
-            },
         ]
 
 
@@ -104,7 +104,7 @@ class TestFilerClassNoEnv:
     """Tests without the base paths, whatever the environment of the run."""
 
     def test_mounts_file_disabled(self) -> None:
-        """Test that only the AWS volume is mounted without base paths."""
+        """Test that only `/tmp` is mounted without base paths and S3 secret."""
         f = Filer("name", {"a": 1})
 
         pprint(f.spec)
@@ -113,21 +113,9 @@ class TestFilerClassNoEnv:
 
         assert f.getVolumeMounts() == [
             {"name": "tmp", "mountPath": "/tmp"},
-            {"mountPath": "/aws", "name": "s3-conf", "readOnly": True},
         ]
         assert f.getVolumes() == [
             {"name": "tmp", "emptyDir": {}},
-            {
-                "name": "s3-conf",
-                "secret": {
-                    "secretName": "aws-secret",
-                    "items": [
-                        {"key": "credentials", "path": "credentials"},
-                        {"key": "config", "path": "config"},
-                    ],
-                    "optional": True,
-                },
-            },
         ]
 
     def test_image_pull_policy(self) -> None:
@@ -149,6 +137,19 @@ def test_set_ftp_passes_hosts() -> None:
     assert variables["TESK_FTP_USERNAME"] == "user"
     assert variables["TESK_FTP_PASSWORD"] == "pass"  # noqa: S105
     assert variables["TESK_FTP_HOSTS"] == "ftp.example.org,[::1]:2121"
+
+
+@patch.dict(os.environ, {"TESK_FTP_HOSTS": "ftp.example.org"})
+def test_ftp_hosts_without_credentials() -> None:
+    """Test that the hosts are passed once, also without credentials.
+
+    They apply to entries of a `.netrc` file, too.
+    """
+    f = Filer("name", {"a": 1})
+    hosts = {"name": "TESK_FTP_HOSTS", "value": "ftp.example.org"}
+    assert f.getEnv().count(hosts) == 1
+    f.set_ftp("user", "pass")
+    assert f.getEnv().count(hosts) == 1
 
 
 @patch.dict(os.environ, clear=True)

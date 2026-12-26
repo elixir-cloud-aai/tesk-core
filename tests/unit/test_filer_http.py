@@ -2,7 +2,8 @@
 
 import os
 from pathlib import Path
-from typing import IO
+from typing import IO, Any
+from unittest.mock import ANY
 
 from pyfakefs.fake_filesystem import FakeFilesystem
 import pytest
@@ -16,7 +17,7 @@ PATH_DOWN = "test_download_file.txt"
 PATH_UP = __file__
 SUCCESS = 200
 FAIL = 300
-URL = "http://www.foo.bar"
+URL = "http://www.foo.bar/"
 FTYPE = Type.File
 
 resp = Response()
@@ -30,10 +31,16 @@ def test_download_file(mocker: MockerFixture, tmp_path: Path) -> None:
     resp.status_code = SUCCESS
     path = tmp_path / PATH_DOWN
     http_obj = HTTPTransput(str(path), URL, FTYPE)
-    mock_get = mocker.patch("requests.get", return_value=resp)
+    mock_get = mocker.patch("requests.Session.get", return_value=resp)
 
     assert http_obj.download_file() == 0
-    mock_get.assert_called_once_with(URL, timeout=HTTP_TIMEOUT_DEFAULT, stream=True)
+    mock_get.assert_called_once_with(
+        URL,
+        auth=ANY,
+        allow_redirects=False,
+        timeout=HTTP_TIMEOUT_DEFAULT,
+        stream=True,
+    )
     assert path.read_bytes() == resp._content
 
 
@@ -43,7 +50,7 @@ def test_download_file_error(
     """Test that a download error returns the correct value and message."""
     resp.status_code = FAIL
     http_obj = HTTPTransput(PATH_DOWN, URL, FTYPE)
-    mocker.patch("requests.get", return_value=resp)
+    mocker.patch("requests.Session.get", return_value=resp)
 
     assert http_obj.download_file() == 1
     assert f"Got status code: {FAIL}" in caplog.text
@@ -55,11 +62,11 @@ def test_upload_file(mocker: MockerFixture) -> None:
     http_obj = HTTPTransput(PATH_UP, URL, FTYPE)
     uploads: dict[str, bytes] = {}
 
-    def mock_put(url: str, data: bytes | IO[bytes], timeout: float) -> Response:
+    def mock_put(url: str, data: bytes | IO[bytes], **kwargs: Any) -> Response:
         uploads[url] = data if isinstance(data, bytes) else data.read()
         return resp
 
-    mocker.patch("requests.put", side_effect=mock_put)
+    mocker.patch("requests.Session.put", side_effect=mock_put)
 
     assert http_obj.upload_file() == 0
     assert uploads == {URL: Path(PATH_UP).read_bytes()}
@@ -71,7 +78,7 @@ def test_upload_file_error(
     """Test that an upload error returns the correct value and message."""
     resp.status_code = FAIL
     http_obj = HTTPTransput(PATH_UP, URL, FTYPE)
-    mocker.patch("requests.put", return_value=resp)
+    mocker.patch("requests.Session.put", return_value=resp)
 
     assert http_obj.upload_file() == 1
     assert f"Got status code: {FAIL}" in caplog.text
@@ -93,11 +100,11 @@ def test_upload_dir(mocker: MockerFixture, fs: FakeFilesystem) -> None:
     # during the call.
     uploads = {}
 
-    def mock_put(url: str, data: bytes | IO[bytes], timeout: float) -> Response:
+    def mock_put(url: str, data: bytes | IO[bytes], **kwargs: Any) -> Response:
         uploads[url] = data if isinstance(data, bytes) else data.read()
         return resp
 
-    mocker.patch("requests.put", side_effect=mock_put)
+    mocker.patch("requests.Session.put", side_effect=mock_put)
 
     http_obj = HTTPTransput("dir1", endpoint + "/dir1", Type.Directory)
 
@@ -114,7 +121,7 @@ def test_upload_dir_error(mocker: MockerFixture, fs: FakeFilesystem) -> None:
     """Test that a directory upload fails if the upload of a file fails."""
     fs.create_dir("dir1")
     fs.create_file("dir1/file1", contents="this is random")
-    mocker.patch("requests.put", side_effect=requests.ConnectionError)
+    mocker.patch("requests.Session.put", side_effect=requests.ConnectionError)
 
     http_obj = HTTPTransput("dir1", "http://example.org/dir1", Type.Directory)
 
@@ -158,7 +165,7 @@ def test_upload_dir_stops_at_first_failure(
     resp_fail.status_code = 500
     resp_fail._content = b""
     resp_fail._content_consumed = True  # type: ignore[attr-defined]
-    put_mock = mocker.patch("requests.put", return_value=resp_fail)
+    put_mock = mocker.patch("requests.Session.put", return_value=resp_fail)
 
     http_obj = HTTPTransput(str(tmp_path), URL, Type.Directory)
 
