@@ -330,6 +330,11 @@ class Filer:
         http_timeout = os.environ.get("FILER_HTTP_TIMEOUT")
         if http_timeout is not None:
             env.append({"name": "FILER_HTTP_TIMEOUT", "value": http_timeout})
+        # The hosts that get their `.netrc` credentials over HTTP(S) (as
+        # `filer.HTTP_HOSTS_ENV`), also for a `.netrc` file of the image
+        http_hosts = os.environ.get("TESK_HTTP_HOSTS")
+        if http_hosts is not None:
+            env.append({"name": "TESK_HTTP_HOSTS", "value": http_hosts})
 
         if json_pvc:
             self.getVolumeMounts().append(
@@ -532,10 +537,6 @@ class Filer:
         Sets `$HOME` to `/opt/home`, so that it doesn't depend on the user
         that the container runs as.
 
-        Also passes `TESK_HTTP_HOSTS`, the hosts that the filer may send the
-        file's credentials to over HTTP(S), from the taskmaster's
-        environment, if it is set there.
-
         Args:
             netrc_name: Name of the secret, with the key `.netrc`.
         """
@@ -553,9 +554,6 @@ class Filer:
             }
         )
         self.getEnv().append({"name": "HOME", "value": "/opt/home"})
-        hosts = os.environ.get("TESK_HTTP_HOSTS")
-        if hosts is not None:
-            self.getEnv().append({"name": "TESK_HTTP_HOSTS", "value": hosts})
 
     def get_spec(self, mode: str, debug: bool = False) -> dict[str, Any]:
         """Get the manifest of the job.

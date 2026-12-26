@@ -78,9 +78,10 @@ Without it, such transfers get no credentials, so most servers refuse them
 filer logs an error that names `TESK_HTTP_HOSTS`; for one that used the
 `default` entry, it doesn't.
 
-The filer reads the credentials for HTTP(S) only from `$HOME/.netrc`, as for
-FTP. Filer images of your own that set the variable `NETRC`, or have a file
-`~/_netrc`, need the file there instead.
+The filer reads the credentials for HTTP(S) only from `$HOME/.netrc`
+(`/.netrc` if `HOME` is unset), as for FTP. Filer images of your own that
+set the variable `NETRC`, or have a file `~/_netrc`, need the file there
+instead.
 
 Credentials now also go only to the scheme, host and port of the task's
 URL. A host that is reached by a redirect no longer gets the credentials of

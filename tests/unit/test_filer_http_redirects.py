@@ -368,12 +368,13 @@ def test_ftp_keeps_default_entry(home: Path, monkeypatch: pytest.MonkeyPatch) ->
 def test_taskmaster_passes_hosts(
     monkeypatch: pytest.MonkeyPatch, hosts: str | None
 ) -> None:
-    """Test that the hosts are passed to the filer with the `.netrc` file."""
+    """Test that the hosts are passed to the filer, also without a secret.
+
+    A filer image can have a `.netrc` file of its own.
+    """
     if hosts is not None:
         monkeypatch.setenv("TESK_HTTP_HOSTS", hosts)
-    filer = Filer("name", {})
-    filer.add_netrc_mount("secret")
-    variables = {var["name"]: var.get("value") for var in filer.getEnv()}
+    variables = {var["name"]: var["value"] for var in Filer("name", {}).getEnv()}
     assert variables.get("TESK_HTTP_HOSTS") == hosts
     assert ("TESK_HTTP_HOSTS" in variables) is (hosts is not None)
 

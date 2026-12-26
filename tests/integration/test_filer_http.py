@@ -143,8 +143,8 @@ def test_upload_dir_keeps_non_utf8_file_names(
 def redirect_server() -> Iterator[tuple[str, Received]]:
     """Run a local HTTP server that redirects each request once.
 
-    `/<status>/<name>` redirects with the status to `/<name>`, and sets a
-    cookie; other paths answer with status 200 and the path.
+    `/<status>/target` redirects with the status to `/target`, and sets a
+    cookie; `/target` answers with status 200 and its path.
 
     Yields:
         The base URL of the server and the list of the received requests,
@@ -161,11 +161,10 @@ def redirect_server() -> Iterator[tuple[str, Received]]:
             """Record the request, and redirect or answer it."""
             length = int(self.headers.get("Content-Length", 0))
             received.append((self.path, self.headers, self.rfile.read(length)))
-            _, first, *rest = self.path.split("/")
             body = self.path.encode()
-            if rest:
-                self.send_response(int(first))
-                self.send_header("Location", "/" + rest[0])
+            if self.path != "/target":
+                self.send_response(int(self.path.split("/")[1]))
+                self.send_header("Location", "/target")
                 self.send_header("Set-Cookie", "session=1; Path=/")
             else:
                 self.send_response(200)

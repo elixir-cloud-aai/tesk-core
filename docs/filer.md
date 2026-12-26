@@ -197,7 +197,8 @@ The filer sends credentials (Basic authentication) from the first of these:
    host, if `TESK_HTTP_HOSTS` lists the host. The `default` entry is never used:
    tasks name the hosts, so any user who may create tasks could have it
    sent to a host of their own. Write hosts in lower case. The filer reads
-   only `$HOME/.netrc`, not a file that the variable `NETRC` names.
+   only `$HOME/.netrc` (`/.netrc` if `HOME` is unset), not a file that the
+   variable `NETRC` names.
 2. The user information of the task's URL (`https://user:password@...`).
 
 They go only to the scheme, host and port of the task's URL: after a
@@ -207,7 +208,7 @@ redirect to another one, the filer sends no credentials, also not those of a
 `TESK_HTTP_HOSTS` lists the hosts that get their `.netrc` credentials over
 HTTP(S), separated by commas, for example
 `data.example.org,store.example.org:8443,http://files.internal:8080`. The
-taskmaster passes it on to the filer with the `.netrc` file. The rules of
+taskmaster passes it on to the filer. The rules of
 [`TESK_FTP_HOSTS`](#ftp) for hosts, ports and invalid entries apply, except
 that
 
@@ -216,6 +217,9 @@ that
   without a port for port 80. The credentials then cross the network
   unencrypted, so use it only within a network that you trust. (`https://`
   is allowed, too, and changes nothing.)
+
+Write internationalized host names in their ASCII form (`xn--...`), here
+and in the `.netrc` file; other forms match nothing.
 
 If `TESK_HTTP_HOSTS` doesn't list a URL's host that has an entry in the
 `.netrc` file, or lists one that has none, the filer sends no `.netrc`
