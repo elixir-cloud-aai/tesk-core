@@ -40,6 +40,58 @@ The secret stays an optional volume: if no secret of that name exists, the
 filer starts with an empty `/aws`, and its `s3://` transfers fail for lack of
 credentials. Check the name when you set it.
 
+### `.netrc` credentials over HTTP(S) only for listed hosts
+
+The filer sends credentials from the `.netrc` file (`NETRC_SECRET_NAME`)
+over HTTP(S) only to the hosts in the new setting `TESK_HTTP_HOSTS`, and
+never those of the file's `default` entry
+([#183](https://github.com/elixir-cloud-aai/tesk-core/issues/183)). Before,
+it sent the `default` entry to every HTTP(S) host without an entry of its
+own, also after redirects, so any user who may create tasks could have it
+sent to a host of their own. FTP is unchanged and still uses the `default`
+entry. Deployments without a `.netrc` file need no changes.
+
+**If your `.netrc` file has a `default` entry, treat its password as
+exposed** to every user who could create tasks, and change it. As FTP still
+sends that entry to any server that a task names, also replace it with
+entries for your hosts.
+
+If tasks use HTTP(S) with credentials from the file:
+
+1. Give each HTTP(S) host its own `machine` entry, in lower case, also those
+   that used the `default` entry.
+2. Set `TESK_HTTP_HOSTS` to these hosts (see
+   [Filer](filer.md#credentials)), e.g.
+   `data.example.org,store.example.org:8443`. An entry stands for HTTPS, and
+   without a port for port 443; plain HTTP needs an entry such as
+   `http://files.internal:8080`. Set the TESK API's property
+   `tesk.api.taskmaster.environment.TESK_HTTP_HOSTS` (environment variable
+   `TESK_API_TASKMASTER_ENVIRONMENT_TESK_HTTP_HOSTS`). TESK's Helm chart
+   0.5.2 and older have no value for it: add the variable to the TESK API's
+   deployment yourself. Earlier taskmasters ignore it, so it can be set
+   first.
+
+Without it, such transfers get no credentials, so most servers refuse them
+(e.g. with status 401), and the filer logs an error that names
+`TESK_HTTP_HOSTS`.
+
+Credentials now also go only to the scheme, host and port of the task's
+URL. A host that is reached by a redirect no longer gets the credentials of
+its own `.netrc` entry; use its URL in the task instead.
+
+### Stricter HTTP(S) redirects
+
+The filer refuses some redirects that it used to follow (see
+[Redirects](filer.md#redirects)), and fails the input or output with an
+error that says why:
+
+- From `https` to `http`: use a server that stays on HTTPS, or, if you
+  accept an unencrypted transfer, the `http` URL in the task.
+- Uploads with status 301, 302 or 303. Such outputs were lost before, often
+  while the task reported success. Use the final URL in the task, or have
+  the server answer with 307 or 308.
+- More than 10 in a row (before, 30).
+
 ### PVCs go with their task
 
 The task's PVC is now owned by the taskmaster's job, like its filer and
