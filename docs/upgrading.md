@@ -99,12 +99,17 @@ password as exposed and change it, as described in the section above.
 
 Give each FTP server that used the `default` entry its own `machine` entry,
 with the host as written in the tasks' URLs, and with the port if it isn't
-21 (for example `machine ftp.example.org:2121`). Such entries need no
-listing in `TESK_FTP_HOSTS`. Without one, the filer uses
+21 (for example `machine ftp.example.org:2121`). Without one, the filer uses
 `TESK_FTP_USERNAME` and `TESK_FTP_PASSWORD` if `TESK_FTP_HOSTS` lists the
 server, and otherwise logs in anonymously, so transfers that need a login
 fail. While the file has a `default` entry, the filer logs an error that
-names each such server.
+names each server that gets no credentials.
+
+If tasks use a host over both FTP and HTTP(S), with credentials from the
+file, list it in both `TESK_FTP_HOSTS` and `TESK_HTTP_HOSTS`: once
+`TESK_HTTP_HOSTS` names a host, its entry is sent over FTP, which is
+unencrypted, only if `TESK_FTP_HOSTS` lists it, too. TESK's Helm chart sets
+`TESK_FTP_HOSTS` from `ftp.hosts`. Other entries need no listing.
 
 ### Stricter HTTP(S) redirects
 

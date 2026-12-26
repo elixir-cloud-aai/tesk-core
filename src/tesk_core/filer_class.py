@@ -335,6 +335,11 @@ class Filer:
         http_hosts = os.environ.get("TESK_HTTP_HOSTS")
         if http_hosts is not None:
             env.append({"name": "TESK_HTTP_HOSTS", "value": http_hosts})
+        # The hosts that get the FTP credentials, and `.netrc` credentials over
+        # FTP if `TESK_HTTP_HOSTS` names them, too
+        ftp_hosts = os.environ.get("TESK_FTP_HOSTS")
+        if ftp_hosts is not None:
+            env.append({"name": "TESK_FTP_HOSTS", "value": ftp_hosts})
 
         if json_pvc:
             self.getVolumeMounts().append(
@@ -469,8 +474,8 @@ class Filer:
         `password` of that Kubernetes secret, and holds no credentials;
         otherwise, it holds them as values, and a warning is logged.
 
-        Also passes `TESK_FTP_HOSTS`, the hosts that the filer may send them
-        to, from the taskmaster's environment, if it is set there.
+        The filer sends them only to the hosts in `TESK_FTP_HOSTS`, which it
+        gets with or without credentials (see `__init__`).
 
         Args:
             user: The FTP user name.
@@ -497,9 +502,6 @@ class Filer:
             )
             env.append({"name": "TESK_FTP_USERNAME", "value": user})
             env.append({"name": "TESK_FTP_PASSWORD", "value": pw})
-        hosts = os.environ.get("TESK_FTP_HOSTS")
-        if hosts is not None:
-            env.append({"name": "TESK_FTP_HOSTS", "value": hosts})
 
     def set_backoffLimit(self, limit: int) -> None:
         """Set the number of retries of the job (Kubernetes' default is 6).

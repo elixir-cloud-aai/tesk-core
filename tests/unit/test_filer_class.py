@@ -139,6 +139,19 @@ def test_set_ftp_passes_hosts() -> None:
     assert variables["TESK_FTP_HOSTS"] == "ftp.example.org,[::1]:2121"
 
 
+@patch.dict(os.environ, {"TESK_FTP_HOSTS": "ftp.example.org"})
+def test_ftp_hosts_without_credentials() -> None:
+    """Test that the hosts are passed once, also without credentials.
+
+    They apply to entries of a `.netrc` file, too.
+    """
+    f = Filer("name", {"a": 1})
+    hosts = {"name": "TESK_FTP_HOSTS", "value": "ftp.example.org"}
+    assert f.getEnv().count(hosts) == 1
+    f.set_ftp("user", "pass")
+    assert f.getEnv().count(hosts) == 1
+
+
 @patch.dict(os.environ, clear=True)
 def test_set_ftp_without_hosts() -> None:
     """Test that only the credentials are passed without hosts."""

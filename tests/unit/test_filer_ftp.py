@@ -380,17 +380,73 @@ def test_ftp_login_netrc_default_ignored(
     assert "pass" not in caplog.text
 
 
-def test_ftp_login_netrc_default_env_credentials(tmp_path: Path) -> None:
+def test_ftp_login_netrc_default_env_credentials(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
     """Test that the env credentials are used in spite of a `default` entry.
+
+    Without an error, as the server gets credentials.
 
     Args:
         tmp_path: The temporary directory of the test.
+        caplog: The captured log.
     """
     conn = MagicMock()
     env = {**CREDENTIALS, "TESK_FTP_HOSTS": "other.example.org"}
     with mock.patch.dict("os.environ", env, clear=True):
         ftp_login(conn, "other.example.org", default_netrc(tmp_path))
     conn.login.assert_called_once_with("test", "test_pass")
+    assert not caplog.records
+
+
+@pytest.mark.parametrize(
+    ("netloc", "http_hosts", "ftp_hosts", "sent"),
+    [
+        ("ftp.example.org", "ftp.example.org", None, False),
+        ("ftp.example.org:21", "FTP.example.org:8443", None, False),
+        ("ftp.example.org", "http://ftp.example.org", "a.org", False),
+        ("ftp.example.org", "ftp.example.org", "ftp.example.org:2121", False),
+        ("ftp.example.org", "ftp.example.org", "ftp.example.org", True),
+        ("ftp.example.org", "other.example.org", None, True),
+        ("ftp.example.org", "ftp.example.org:", None, True),
+        ("ftp.example.org", "", None, True),
+    ],
+)
+def test_ftp_login_netrc_http_host(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    netloc: str,
+    http_hosts: str,
+    ftp_hosts: str | None,
+    sent: bool,
+) -> None:
+    """Test that an entry for an HTTP(S) host needs a listing for FTP.
+
+    Otherwise, a task could have a password that is meant for HTTPS sent
+    unencrypted.
+
+    Args:
+        tmp_path: The temporary directory of the test.
+        caplog: The captured log.
+        netloc: The network location of the URL.
+        http_hosts: The value of `TESK_HTTP_HOSTS`.
+        ftp_hosts: The value of `TESK_FTP_HOSTS`, or `None` if it is unset.
+        sent: Whether the server gets the credentials.
+    """
+    conn = MagicMock()
+    env = {"TESK_HTTP_HOSTS": http_hosts}
+    if ftp_hosts is not None:
+        env["TESK_FTP_HOSTS"] = ftp_hosts
+    with mock.patch.dict("os.environ", env, clear=True):
+        ftp_login(conn, netloc, default_netrc(tmp_path))
+    if sent:
+        conn.login.assert_called_once_with("host_user", "host_pass")
+        assert not caplog.records
+    else:
+        conn.login.assert_called_once_with()
+        assert f"No credentials from .netrc sent to {netloc}: " in caplog.text
+        assert "TESK_FTP_HOSTS" in caplog.text
+        assert "host_" not in caplog.text
 
 
 def test_ftp_login_netrc_own_entry_with_default(
