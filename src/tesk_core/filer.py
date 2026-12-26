@@ -263,7 +263,10 @@ def log_unused_netrc(host: str, reason: str) -> None:
         host: The host.
         reason: Why it gets none.
     """
-    logging.error("No credentials from .netrc sent to %s: %s", host, reason)
+    # Names the host, not its credentials (semgrep: false positive)
+    logging.error(  # nosemgrep
+        "No credentials from .netrc sent to %s: %s", host, reason
+    )
 
 
 def http_netrc_credentials(
