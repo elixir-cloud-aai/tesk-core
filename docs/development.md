@@ -89,8 +89,9 @@ task, with the task's JSON and its pod's labels, in a namespace with the
 taskmaster's service account and role (the rules of TESK's Helm chart) and
 a small HTTP server for inputs and outputs (`tests/e2e/manifests/`). They
 check the resulting jobs, PVCs and uploads: a task with inputs and outputs
-(and its output file logs), a failing executor, an executor whose error is
-ignored, a cancelled task, a task that can't be scheduled
+(and its output file logs), a failing executor, a PVC that goes with its
+taskmaster's job (`KEEP_FAILED_PVC`), an executor whose error is ignored, a
+cancelled task, a task that can't be scheduled
 (`TESK_MAX_QUEUE_SECONDS`), and a task in a namespace that requires
 resource limits (`tesk-e2e-quota`, from `tests/e2e/manifests/quota/`: a
 `ResourceQuota` on `limits.cpu`, and a `LimitRange` with a default memory

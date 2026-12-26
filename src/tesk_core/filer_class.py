@@ -330,6 +330,16 @@ class Filer:
         http_timeout = os.environ.get("FILER_HTTP_TIMEOUT")
         if http_timeout is not None:
             env.append({"name": "FILER_HTTP_TIMEOUT", "value": http_timeout})
+        # The hosts that get their `.netrc` credentials over HTTP(S) (as
+        # `filer.HTTP_HOSTS_ENV`), also for a `.netrc` file of the image
+        http_hosts = os.environ.get("TESK_HTTP_HOSTS")
+        if http_hosts is not None:
+            env.append({"name": "TESK_HTTP_HOSTS", "value": http_hosts})
+        # The hosts that get the FTP credentials, and `.netrc` credentials over
+        # FTP if `TESK_HTTP_HOSTS` names them, too
+        ftp_hosts = os.environ.get("TESK_FTP_HOSTS")
+        if ftp_hosts is not None:
+            env.append({"name": "TESK_FTP_HOSTS", "value": ftp_hosts})
 
         if json_pvc:
             self.getVolumeMounts().append(
@@ -412,7 +422,16 @@ class Filer:
         )
 
     def add_s3_mount(self) -> None:
-        """Mount the S3 configuration from the secret `aws-secret`, if it exists."""
+        """Mount the S3 configuration from the secret `TESK_S3_SECRET_NAME`.
+
+        The secret's keys `config` and `credentials` are mounted at `/aws`,
+        as an optional volume, only if `TESK_S3_SECRET_NAME` is set (and not
+        blank) in the taskmaster's environment: otherwise no secret is
+        mounted, so that a secret that exists in the namespace for another
+        reason doesn't reach the filer of every task (#185). The AWS
+        variables are set either way; without the secret, they point at
+        files that don't exist.
+        """
         env = self.getEnv()
         env.append({"name": "AWS_CONFIG_FILE", "value": "/aws/config"})
         env.append(
@@ -423,6 +442,9 @@ class Filer:
         )
         env.append({"name": "AWS_SHARED_CREDENTIALS_FILE", "value": "/aws/credentials"})
 
+        secret = os.environ.get("TESK_S3_SECRET_NAME", "").strip()
+        if not secret:
+            return
         self.getVolumeMounts().append(
             {
                 "name": "s3-conf",
@@ -434,7 +456,7 @@ class Filer:
             {
                 "name": "s3-conf",
                 "secret": {
-                    "secretName": "aws-secret",
+                    "secretName": secret,
                     "items": [
                         {"key": "credentials", "path": "credentials"},
                         {"key": "config", "path": "config"},
@@ -452,8 +474,8 @@ class Filer:
         `password` of that Kubernetes secret, and holds no credentials;
         otherwise, it holds them as values, and a warning is logged.
 
-        Also passes `TESK_FTP_HOSTS`, the hosts that the filer may send them
-        to, from the taskmaster's environment, if it is set there.
+        The filer sends them only to the hosts in `TESK_FTP_HOSTS`, which it
+        gets with or without credentials (see `__init__`).
 
         Args:
             user: The FTP user name.
@@ -480,9 +502,6 @@ class Filer:
             )
             env.append({"name": "TESK_FTP_USERNAME", "value": user})
             env.append({"name": "TESK_FTP_PASSWORD", "value": pw})
-        hosts = os.environ.get("TESK_FTP_HOSTS")
-        if hosts is not None:
-            env.append({"name": "TESK_FTP_HOSTS", "value": hosts})
 
     def set_backoffLimit(self, limit: int) -> None:
         """Set the number of retries of the job (Kubernetes' default is 6).
