@@ -116,7 +116,11 @@ def streamed(chunks: list[bytes], status: int = 200) -> MagicMock:
         The response, usable as a context manager.
     """
     response = MagicMock(
-        status_code=status, url="https://example.org/in", history=[], encoding=None
+        status_code=status,
+        url="https://example.org/in",
+        history=[],
+        encoding=None,
+        is_redirect=False,
     )
     response.__enter__.return_value = response
     response.iter_content.return_value = iter(chunks)
@@ -126,7 +130,7 @@ def streamed(chunks: list[bytes], status: int = 200) -> MagicMock:
 def test_http_download_streams(mocker: MockerFixture, tmp_path: Path) -> None:
     """Test that a download is written in chunks, without the whole body."""
     response = streamed([b"first ", b"second"])
-    get = mocker.patch("requests.get", return_value=response)
+    get = mocker.patch("requests.Session.get", return_value=response)
     path = tmp_path / "in.txt"
     assert HTTPTransput(str(path), "https://example.org/in", Type.File).download() == 0
     assert path.read_bytes() == b"first second"
@@ -153,7 +157,7 @@ def test_http_download_error_while_streaming(
 
     response = streamed([])
     response.iter_content.return_value = broken()
-    mocker.patch("requests.get", return_value=response)
+    mocker.patch("requests.Session.get", return_value=response)
     transfer = HTTPTransput(str(tmp_path / "in"), "https://example.org/in", Type.File)
     assert transfer.download() == 1
     assert "ChunkedEncodingError" in caplog.text
@@ -165,7 +169,7 @@ def test_http_download_error_status_writes_nothing(
     mocker: MockerFixture, tmp_path: Path
 ) -> None:
     """Test that an error status fails the input without writing the file."""
-    mocker.patch("requests.get", return_value=streamed([b"error"], status=404))
+    mocker.patch("requests.Session.get", return_value=streamed([b"error"], status=404))
     path = tmp_path / "in"
     assert HTTPTransput(str(path), "https://example.org/in", Type.File).download() == 1
     assert not path.exists()
@@ -175,7 +179,7 @@ def test_http_download_write_error(
     mocker: MockerFixture, tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Test that a failed write fails the input and removes the partial file."""
-    mocker.patch("requests.get", return_value=streamed([b"first", b"second"]))
+    mocker.patch("requests.Session.get", return_value=streamed([b"first", b"second"]))
     path = tmp_path / "in"
     real_open = open
 
@@ -206,7 +210,7 @@ def test_http_download_open_error_keeps_file(
     mocker: MockerFixture, tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Test that a file that can't be opened fails the input, and stays."""
-    mocker.patch("requests.get", return_value=streamed([b"new"]))
+    mocker.patch("requests.Session.get", return_value=streamed([b"new"]))
     path = tmp_path / "in"
     path.write_bytes(b"old")
     mocker.patch("builtins.open", side_effect=PermissionError(13, "Permission denied"))
@@ -232,7 +236,9 @@ def test_http_error_body_redacts_values_at_the_cut(
     query_value = "s" * 200
     url = f"https://example.org/in?q={query_value}"
     body = "😀" * (BODY_LOG_LIMIT - 10) + query_value
-    mocker.patch("requests.get", return_value=streamed([body.encode()], status=403))
+    mocker.patch(
+        "requests.Session.get", return_value=streamed([body.encode()], status=403)
+    )
     assert HTTPTransput(str(tmp_path / "in"), url, Type.File).download() == 1
     assert "s" * 4 not in caplog.text
 
@@ -251,7 +257,9 @@ def test_http_download_logs_error_body(
     mocker: MockerFixture, tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Test that the error body of a streamed download is logged."""
-    mocker.patch("requests.get", return_value=streamed([b"not found"], status=404))
+    mocker.patch(
+        "requests.Session.get", return_value=streamed([b"not found"], status=404)
+    )
     transfer = HTTPTransput(str(tmp_path / "in"), "https://example.org/in", Type.File)
     assert transfer.download() == 1
     assert "Response body: not found" in caplog.text
