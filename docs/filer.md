@@ -246,9 +246,12 @@ The filer logs in with the first credentials it finds:
 1. The entry in a mounted `.netrc` file for the URL's host and port as
    written (e.g. `machine ftp.example.org:2121` for
    `ftp://ftp.example.org:2121/data`); for port 21 (or none), the entry for
-   the host with `:21` or without a port (`machine ftp.example.org`);
-   otherwise its `default` entry, if it has one, for any host and port.
-   Hosts are matched as written, including case.
+   the host with `:21` or without a port (`machine ftp.example.org`).
+   Hosts are matched as written, including case. The `default` entry is
+   never used: tasks name the servers, so anyone who may create tasks could
+   have it sent to a server of their own. If the file has one, the filer
+   logs an error that names each server without an entry of its own.
+   `TESK_FTP_HOSTS` doesn't apply to entries of the file.
 2. `TESK_FTP_USERNAME` and `TESK_FTP_PASSWORD`, if both are set (the user
    name not empty) and the URL's host is in `TESK_FTP_HOSTS` (see below).
 3. Anonymously.
@@ -394,13 +397,13 @@ login <user>
 password <password>
 ```
 
+A `default` entry is never used.
+
 For FTP, an entry without a port is used for port 21 only (see
-[FTP](#ftp)); a `default` entry is used for every host and port without an
-entry of its own, so any FTP server that a task names gets it.
+[FTP](#ftp)).
 
 For HTTP(S), an entry without a port is used for every port that
-`TESK_HTTP_HOSTS` lists for the host, and a `default` entry is never used
-(see [Credentials](#credentials)).
+`TESK_HTTP_HOSTS` lists for the host (see [Credentials](#credentials)).
 
 ## Pod security
 

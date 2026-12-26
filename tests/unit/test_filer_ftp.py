@@ -24,6 +24,7 @@ from tesk_core.filer import (
     ftp_upload_file,
     log_invalid_hosts,
     log_missing_ftp_hosts,
+    log_unused_netrc,
     netloc_host,
     process_file,
 )
@@ -33,16 +34,18 @@ CREDENTIALS = {"TESK_FTP_USERNAME": "test", "TESK_FTP_PASSWORD": "test_pass"}
 
 @pytest.fixture(autouse=True)
 def _reset_missing_hosts_log() -> Iterator[None]:
-    """Let each test log the error about missing `TESK_FTP_HOSTS` again.
+    """Let each test log the errors that are logged once again.
 
     Yields:
         Nothing; resets before and after the test.
     """
     log_missing_ftp_hosts.cache_clear()
     log_invalid_hosts.cache_clear()
+    log_unused_netrc.cache_clear()
     yield
     log_missing_ftp_hosts.cache_clear()
     log_invalid_hosts.cache_clear()
+    log_unused_netrc.cache_clear()
 
 
 @pytest.mark.parametrize(
@@ -322,22 +325,88 @@ def test_ftp_login_netrc_case(netrc_file: netrc.netrc) -> None:
     assert conn.login.call_args_list == [mock.call(), mock.call("test", "test_pass")]
 
 
-def test_ftp_login_netrc_default_wins(tmp_path: Path) -> None:
-    """Test that the `default` entry wins over the env credentials.
+def default_netrc(tmp_path: Path) -> netrc.netrc:
+    """Get a `.netrc` file with one host and a `default` entry.
 
-    Also for a host in `TESK_FTP_HOSTS`.
+    Args:
+        tmp_path: The temporary directory of the test.
+
+    Returns:
+        The file, read.
+    """
+    path = tmp_path / ".netrc"
+    path.write_text(
+        "machine ftp.example.org login host_user password host_pass\n"
+        "default login default_user password default_pass\n"
+    )
+    path.chmod(0o600)
+    return netrc.netrc(str(path))
+
+
+@pytest.mark.parametrize(
+    "netloc",
+    [
+        "other.example.org",
+        "user@other.example.org:2121",
+        "ftp.example.org:2121",
+        "[2001:db8::1]",
+        "default",
+        "default:21",
+        "DEFAULT",
+    ],
+)
+def test_ftp_login_netrc_default_ignored(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, netloc: str
+) -> None:
+    """Test that a server without its own entry never gets the `default` one.
+
+    Also not a server named `default`. An error names the server, once, and
+    no credentials.
+
+    Args:
+        tmp_path: The temporary directory of the test.
+        caplog: The captured log.
+        netloc: The network location of the URL.
+    """
+    conn = MagicMock()
+    netrc_file = default_netrc(tmp_path)
+    with mock.patch.dict("os.environ", {}, clear=True):
+        ftp_login(conn, netloc, netrc_file)
+        ftp_login(conn, netloc, netrc_file)
+    assert conn.login.call_args_list == [mock.call(), mock.call()]
+    server = netloc.rpartition("@")[2]
+    assert caplog.text.count(f"No credentials from .netrc sent to {server}: ") == 1
+    assert "user" not in caplog.text
+    assert "pass" not in caplog.text
+
+
+def test_ftp_login_netrc_default_env_credentials(tmp_path: Path) -> None:
+    """Test that the env credentials are used in spite of a `default` entry.
 
     Args:
         tmp_path: The temporary directory of the test.
     """
-    path = tmp_path / ".netrc"
-    path.write_text("default login default_user password default_pass\n")
-    path.chmod(0o600)
     conn = MagicMock()
-    env = {**CREDENTIALS, "TESK_FTP_HOSTS": "ftp.example.org"}
+    env = {**CREDENTIALS, "TESK_FTP_HOSTS": "other.example.org"}
     with mock.patch.dict("os.environ", env, clear=True):
-        ftp_login(conn, "ftp.example.org", netrc.netrc(str(path)))
-    conn.login.assert_called_once_with("default_user", "default_pass")
+        ftp_login(conn, "other.example.org", default_netrc(tmp_path))
+    conn.login.assert_called_once_with("test", "test_pass")
+
+
+def test_ftp_login_netrc_own_entry_with_default(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Test that a server's own entry is used, without an error.
+
+    Args:
+        tmp_path: The temporary directory of the test.
+        caplog: The captured log.
+    """
+    conn = MagicMock()
+    with mock.patch.dict("os.environ", {}, clear=True):
+        ftp_login(conn, "ftp.example.org", default_netrc(tmp_path))
+    conn.login.assert_called_once_with("host_user", "host_pass")
+    assert not caplog.records
 
 
 def test_ftp_login_netrc_other_port(netrc_file: netrc.netrc) -> None:
@@ -485,7 +554,7 @@ def test_process_file_invalid_ftp_url(
 def test_ftp_login_netrc_entry_with_port(tmp_path: Path) -> None:
     """Test that an entry for the host and port wins over the host's.
 
-    The `default` entry is used only without an entry for either.
+    Without an entry for either, the login is anonymous.
 
     Args:
         tmp_path: The temporary directory of the test.
@@ -509,8 +578,8 @@ def test_ftp_login_netrc_entry_with_port(tmp_path: Path) -> None:
         mock.call("port_user", "port_pass"),
         mock.call("host_user", "host_pass"),
         mock.call("host_user", "host_pass"),
-        mock.call("default_user", "default_pass"),
-        mock.call("default_user", "default_pass"),
+        mock.call(),
+        mock.call(),
     ]
 
 

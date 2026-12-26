@@ -353,15 +353,15 @@ def test_without_netrc(web: Web, tmp_path: Path, home: Path) -> None:
     assert web.auth == [None]
 
 
-def test_ftp_keeps_default_entry(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Test that FTP uses the `default` entry, whatever `TESK_HTTP_HOSTS`."""
+def test_ftp_ignores_default_entry(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Test that FTP doesn't use the `default` entry, either."""
     monkeypatch.setenv("TESK_HTTP_HOSTS", "data.example.org")
     with (
         patch("tesk_core.filer.FTP") as ftp,
         FTPTransput("/in", "ftp://ftp.example.org/a", Type.File),
     ):
         pass
-    ftp.return_value.login.assert_called_once_with("fallback", "default-secret")
+    ftp.return_value.login.assert_called_once_with()
 
 
 @pytest.mark.parametrize("hosts", ["data.example.org,http://h:8080", None])

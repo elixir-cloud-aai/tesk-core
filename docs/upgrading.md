@@ -48,15 +48,16 @@ never those of the file's `default` entry
 ([#183](https://github.com/elixir-cloud-aai/tesk-core/issues/183)). Before,
 it sent the `default` entry to every HTTP(S) host without an entry of its
 own, also after redirects, so any user who may create tasks could have it
-sent to a host of their own. FTP is unchanged and still uses the `default`
-entry. Deployments without a `.netrc` file need no changes.
+sent to a host of their own. Over FTP, the `default` entry is no longer
+used, either (see [the next
+section](#no-default-entry-of-netrc-over-ftp)). Deployments without a
+`.netrc` file need no changes.
 
 **If your `.netrc` file has a `default` entry, treat its password as
 exposed** to every user who could create tasks. First replace the entry with
-entries for your hosts, then change the password, in this order: tasks that
-started before the upgrade still run earlier filers, which would send the
-new password of a `default` entry, too, and FTP still sends the entry to any
-server that a task names.
+entries for your HTTP(S) hosts and FTP servers, then change the password, in
+this order: tasks that started before the upgrade still run earlier filers,
+which would send the new password of a `default` entry, too.
 
 If tasks use HTTP(S) with credentials from the file:
 
@@ -86,6 +87,24 @@ instead.
 Credentials now also go only to the scheme, host and port of the task's
 URL. A host that is reached by a redirect no longer gets the credentials of
 its own `.netrc` entry; use its URL in the task instead.
+
+### No `default` entry of `.netrc` over FTP
+
+The filer no longer uses the `default` entry of the `.netrc` file
+(`NETRC_SECRET_NAME`) for FTP
+([#188](https://github.com/elixir-cloud-aai/tesk-core/issues/188)). Before,
+any FTP server without an entry of its own got it, so any user who may
+create tasks could have it sent to a server of their own: treat its
+password as exposed and change it, as described in the section above.
+
+Give each FTP server that used the `default` entry its own `machine` entry,
+with the host as written in the tasks' URLs, and with the port if it isn't
+21 (for example `machine ftp.example.org:2121`). Such entries need no
+listing in `TESK_FTP_HOSTS`. Without one, the filer uses
+`TESK_FTP_USERNAME` and `TESK_FTP_PASSWORD` if `TESK_FTP_HOSTS` lists the
+server, and otherwise logs in anonymously, so transfers that need a login
+fail. While the file has a `default` entry, the filer logs an error that
+names each such server.
 
 ### Stricter HTTP(S) redirects
 
