@@ -297,12 +297,17 @@ def http_netrc_credentials(
     # A host can be named `default`, too
     entries = {key: val for key, val in netrc_file.hosts.items() if key != "default"}
     entry = entries.get(f"{name}:{port}") or entries.get(name) or entries.get(host)
+    if entry and not any(entry):
+        # An entry without a login and password
+        entry = None
     if not http_host_allowed(url, hosts):
         if entry:
             log_unused_netrc(host, f"{HTTP_HOSTS_ENV} doesn't list it for this URL")
         return None
     if not entry:
-        log_unused_netrc(host, "the file has no entry for it ('default' isn't used)")
+        log_unused_netrc(
+            host, "the file has no credentials for it ('default' isn't used)"
+        )
         return None
     login, account, password = entry
     return login or account or "", password or ""
@@ -366,11 +371,10 @@ def redirect_url(url: str, response: requests.Response) -> str:
             after one.
         RequestException: The URL is invalid.
     """
-    location = (
-        requests.sessions.SessionRedirectMixin().get_redirect_target(response) or ""
-    )
+    redirects = requests.sessions.SessionRedirectMixin()
     try:
-        target = urljoin(url, location)
+        # Also a `ValueError` for a header that isn't UTF-8
+        target = urljoin(url, redirects.get_redirect_target(response) or "")
         before, after = urlsplit(url).scheme, urlsplit(target).scheme
     except ValueError as err:
         raise requests.exceptions.InvalidURL("Invalid redirect") from err
@@ -394,7 +398,7 @@ class HTTPTransput(Transput):
     def _request(
         self,
         send: Callable[..., requests.Response],
-        file: BinaryIO | None = None,
+        upload: BinaryIO | None = None,
         **kwargs: Any,
     ) -> requests.Response:
         """Send a request, and follow its redirects.
@@ -408,8 +412,7 @@ class HTTPTransput(Transput):
 
         Args:
             send: The method of a `requests` session for the request.
-            file: The file to upload, if it isn't empty: sent whole each
-                time.
+            upload: The file to upload, if any: sent whole each time.
             **kwargs: More arguments for `send`.
 
         Returns:
@@ -427,9 +430,13 @@ class HTTPTransput(Transput):
         credentials = self.credentials
         history: list[requests.Response] = []
         while True:
-            if file is not None:
-                file.seek(0)
-                kwargs["data"] = file
+            if upload is not None:
+                # An empty file is sent as b'', because requests sends an empty
+                # file object with chunked encoding, which presigned upload
+                # URLs such as S3's reject
+                upload.seek(0)
+                empty = os.fstat(upload.fileno()).st_size == 0
+                kwargs["data"] = b"" if empty else upload
             response = send(
                 url,
                 auth=RequestAuth(credentials),
@@ -441,9 +448,10 @@ class HTTPTransput(Transput):
             if not response.is_redirect:
                 return response
             response.close()
-            if "data" in kwargs and response.status_code not in HTTP_UPLOAD_REDIRECTS:
+            status = response.status_code
+            if upload is not None and status not in HTTP_UPLOAD_REDIRECTS:
                 raise RedirectError(
-                    f"Refused redirect of an upload with status {response.status_code}"
+                    f"Refused redirect of an upload with status {status}"
                 )
             if len(history) == HTTP_MAX_REDIRECTS:
                 raise RedirectError(f"Refused more than {HTTP_MAX_REDIRECTS} redirects")
@@ -548,18 +556,15 @@ class HTTPTransput(Transput):
             0 on success, otherwise 1.
         """
         # Send the file as bytes, streamed from disk: decoding it as text fails
-        # for binary files and changes some text. An empty file is sent as b''
-        # because requests sends an empty file object with chunked encoding,
-        # which presigned upload URLs such as S3's reject.
+        # for binary files and changes some text.
         try:
             file = open_for_upload(self.path)
         except OSError as err:
             logging.error("Unable to open output %s: %s", self.path, err.strerror)
             return 1
         with file, HTTPSession() as session:
-            empty = os.fstat(file.fileno()).st_size == 0
             try:
-                req = self._request(session.put, None if empty else file, data=b"")
+                req = self._request(session.put, file)
             except requests.exceptions.RequestException as err:
                 return self._request_failed(err)
 
@@ -1054,9 +1059,10 @@ def log_invalid_hosts(variable: str, count: int) -> None:
     """
     logging.error(
         "%s has %d invalid entries, which match no host: use host or "
-        "host:port, separated by commas.",
+        "host:port%s, separated by commas.",
         variable,
         count,
+        " (after http:// for plain HTTP)" if variable == HTTP_HOSTS_ENV else "",
     )
 
 

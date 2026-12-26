@@ -203,7 +203,7 @@ def test_default_entry_not_sent_to_listed_host(
     monkeypatch.setenv("TESK_HTTP_HOSTS", host)
     assert download(tmp_path, f"https://{host}/a") == 0
     assert web.auth == [None]
-    assert "no entry" in caplog.text
+    assert "no credentials for it" in caplog.text
 
 
 def test_listed_host_gets_entry(
@@ -298,6 +298,7 @@ def test_invalid_hosts_logged(
     assert download(tmp_path, "https://data.example.org/a") == 0
     assert web.auth == [HOST_AUTH]
     assert "TESK_HTTP_HOSTS has 1 invalid" in caplog.text
+    assert "http://" in caplog.text
     assert "pw" not in caplog.text
 
 
@@ -327,6 +328,16 @@ def test_url_credentials_sent(web: Web, tmp_path: Path) -> None:
     assert download(tmp_path, "https://me:my-secret@h.example.org/a") == 0
     mine = basic("me", "my-secret")
     assert web.auth == [mine, mine, None]
+
+
+def test_empty_entry_keeps_url_credentials(
+    web: Web, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, home: Path
+) -> None:
+    """Test that an entry without credentials doesn't replace the URL's."""
+    (home / ".netrc").write_text('machine data.example.org login "" password ""\n')
+    monkeypatch.setenv("TESK_HTTP_HOSTS", "data.example.org")
+    assert download(tmp_path, "https://me:my-secret@data.example.org/a") == 0
+    assert web.auth == [basic("me", "my-secret")]
 
 
 def test_without_netrc(web: Web, tmp_path: Path, home: Path) -> None:
@@ -444,12 +455,19 @@ def test_redirect_from_http(web: Web, tmp_path: Path, scheme: str) -> None:
 
 
 @pytest.mark.parametrize("status", [301, 302, 303])
+@pytest.mark.parametrize("content", [CONTENT, b""])
 def test_upload_redirect_refused(
-    web: Web, tmp_path: Path, caplog: pytest.LogCaptureFixture, status: int
+    web: Web,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    status: int,
+    content: bytes,
 ) -> None:
     """Test that an upload fails if a redirect would lose the file."""
     web.redirect(status, "https://h.example.org/a", "/b")
-    assert upload(tmp_path, "https://h.example.org/a") == 1
+    (tmp_path / "f").write_bytes(content)
+    transfer = HTTPTransput(str(tmp_path / "f"), "https://h.example.org/a", Type.File)
+    assert transfer.upload() == 1
     assert len(web.sent) == 1
     assert f"status {status}" in caplog.text
 
@@ -490,7 +508,7 @@ def test_redirect_limit(
     assert ("more than 10 redirects" in caplog.text) is bool(expected)
 
 
-@pytest.mark.parametrize("target", ["https://[bad", "https://h:99999/"])
+@pytest.mark.parametrize("target", ["https://[bad", "https://h:99999/", "/caf\xe9"])
 def test_redirect_to_invalid_url(
     web: Web, tmp_path: Path, caplog: pytest.LogCaptureFixture, target: str
 ) -> None:

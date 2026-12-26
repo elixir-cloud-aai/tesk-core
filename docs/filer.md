@@ -173,7 +173,7 @@ variable on from its own environment; an empty value counts as unset, and an
 invalid one (not a positive number of at most 1000000) is logged once and
 replaced by the default. Proxies (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`)
 and a CA bundle (`REQUESTS_CA_BUNDLE`) are read from the filer's
-environment, e.g. from an image of your own.
+environment, for example from an image of your own.
 
 #### Redirects
 
@@ -193,10 +193,11 @@ The filer sends credentials (Basic authentication) from the first of these:
 
 1. The entry in a mounted `.netrc` file (see
    [Credentials from `.netrc`](#credentials-from-netrc)) for the URL's host
-   and port (e.g. `machine data.example.org:8443`), or else for its host,
-   if `TESK_HTTP_HOSTS` lists the host. The `default` entry is never used:
+   and port (for example `machine data.example.org:8443`), or else for its
+   host, if `TESK_HTTP_HOSTS` lists the host. The `default` entry is never used:
    tasks name the hosts, so any user who may create tasks could have it
-   sent to a host of their own. Write hosts in lower case.
+   sent to a host of their own. Write hosts in lower case. The filer reads
+   only `$HOME/.netrc`, not a file that the variable `NETRC` names.
 2. The user information of the task's URL (`https://user:password@...`).
 
 They go only to the scheme, host and port of the task's URL: after a
@@ -204,7 +205,7 @@ redirect to another one, the filer sends no credentials, also not those of a
 `.netrc` entry for the new host, nor when a later redirect leads back.
 
 `TESK_HTTP_HOSTS` lists the hosts that get their `.netrc` credentials over
-HTTP(S), separated by commas, e.g.
+HTTP(S), separated by commas, for example
 `data.example.org,store.example.org:8443,http://files.internal:8080`. The
 taskmaster passes it on to the filer with the `.netrc` file. The rules of
 [`TESK_FTP_HOSTS`](#ftp) for hosts, ports and invalid entries apply, except
