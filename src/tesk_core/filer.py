@@ -1161,12 +1161,16 @@ def ftp_netrc_allowed(netloc: str, host: str) -> bool:
 
     Returns:
         Whether `TESK_FTP_HOSTS` lists the server, or `TESK_HTTP_HOSTS`
-        doesn't name its host (with any scheme and port).
+        doesn't name its host (with any scheme and port). Invalid entries
+        of `TESK_HTTP_HOSTS` could be meant for any host.
     """
-    origins = map(http_host_entry, host_entries(os.environ.get(HTTP_HOSTS_ENV, "")))
-    return ftp_host_allowed(netloc, os.environ.get(FTP_HOSTS_ENV, "")) or not any(
-        origin and origin[1] == host for origin in origins
-    )
+    entries = host_entries(os.environ.get(HTTP_HOSTS_ENV, ""))
+    origins = [http_host_entry(entry) for entry in entries]
+    invalid = origins.count(None)
+    if invalid:
+        log_invalid_hosts(HTTP_HOSTS_ENV, invalid)
+    named = any(origin is None or origin[1] == host for origin in origins)
+    return not named or ftp_host_allowed(netloc, os.environ.get(FTP_HOSTS_ENV, ""))
 
 
 def ftp_login(ftp_connection: FTP, netloc: str, netrc_file: netrc.netrc | None) -> None:
@@ -1220,8 +1224,8 @@ def ftp_login(ftp_connection: FTP, netloc: str, netrc_file: netrc.netrc | None) 
         if creds and not ftp_netrc_allowed(netloc, target[0]):
             creds = None
             unused = (
-                f"{HTTP_HOSTS_ENV} names the host, but {FTP_HOSTS_ENV} doesn't "
-                "list it for this URL"
+                f"{HTTP_HOSTS_ENV} names the host or has invalid entries, and "
+                f"{FTP_HOSTS_ENV} doesn't list it for this URL"
             )
         elif not creds and "default" in netrc_file.hosts:
             unused = NO_NETRC_ENTRY

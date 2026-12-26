@@ -251,9 +251,10 @@ The filer logs in with the first credentials it finds:
    never used: tasks name the servers, so anyone who may create tasks could
    have it sent to a server of their own. If the file has one, the filer
    logs an error that names each server that gets no credentials.
-   If `TESK_HTTP_HOSTS` names the host (with any scheme or port), its entry
-   is used for FTP only if `TESK_FTP_HOSTS` lists the server, too;
-   otherwise, the filer logs an error. FTP is unencrypted, and an entry
+   If `TESK_HTTP_HOSTS` names the host (with any scheme or port) or has
+   invalid entries, the host's entry is used for FTP only if
+   `TESK_FTP_HOSTS` lists the server, too; otherwise, the filer logs an
+   error. FTP is unencrypted, and an entry
    doesn't say whether its password is meant for HTTPS only. Entries for
    other hosts need no listing: if one isn't meant for FTP, give it a port
    (for example `machine data.example.org:443`).

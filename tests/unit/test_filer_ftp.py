@@ -408,7 +408,8 @@ def test_ftp_login_netrc_default_env_credentials(
         ("ftp.example.org", "ftp.example.org", "ftp.example.org:2121", False),
         ("ftp.example.org", "ftp.example.org", "ftp.example.org", True),
         ("ftp.example.org", "other.example.org", None, True),
-        ("ftp.example.org", "ftp.example.org:", None, True),
+        ("ftp.example.org", "https://ftp.example.org/", None, False),
+        ("ftp.example.org", "a.org,b.org:", "ftp.example.org", True),
         ("ftp.example.org", "", None, True),
     ],
 )
@@ -441,12 +442,14 @@ def test_ftp_login_netrc_http_host(
         ftp_login(conn, netloc, default_netrc(tmp_path))
     if sent:
         conn.login.assert_called_once_with("host_user", "host_pass")
-        assert not caplog.records
+        assert "No credentials" not in caplog.text
     else:
         conn.login.assert_called_once_with()
         assert f"No credentials from .netrc sent to {netloc}: " in caplog.text
         assert "TESK_FTP_HOSTS" in caplog.text
         assert "host_" not in caplog.text
+    invalid = http_hosts.endswith((":", "/"))
+    assert ("TESK_HTTP_HOSTS has 1 invalid" in caplog.text) is invalid
 
 
 def test_ftp_login_netrc_own_entry_with_default(
