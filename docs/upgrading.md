@@ -6,6 +6,40 @@ to the filer.
 
 ## Unreleased
 
+### S3 secret only when named
+
+The taskmaster mounts the S3 secret into the filer only if
+`TESK_S3_SECRET_NAME` names it, and mounts the secret of that name
+([#185](https://github.com/elixir-cloud-aai/tesk-core/issues/185)).
+Earlier taskmasters mounted the secret `aws-secret` into the filer of every
+task whenever it existed in the namespace, also one created for another
+purpose. Without `TESK_S3_SECRET_NAME`, the taskmaster now gives filers no
+S3 credentials, and `s3://` inputs and outputs fail (unless boto3 finds
+credentials elsewhere, see [Filer](filer.md#s3)).
+
+Tasks that started before the upgrade keep their old taskmaster, which
+still mounts `aws-secret` into the filers that it creates, also into the
+outputs filer at the end of the task. If such a secret exists for another
+purpose, the exposure ends only when those tasks have finished: let them
+finish or cancel them, and check that no filer job of theirs is left
+(`kubectl get jobs` in TESK's namespace) before you remove or rename the
+secret.
+
+To keep S3, set `TESK_S3_SECRET_NAME` before you upgrade. TESK's Helm chart
+sets it to `aws-secret` for `storage: s3` in the chart release after 0.5.2,
+with [TESK#369](https://github.com/elixir-cloud-aai/TESK/pull/369): with
+the chart, upgrade the chart to that release first, as chart 0.5.2 and older
+have no value for it. Without the chart, set the TESK API's property
+`tesk.api.taskmaster.environment.TESK_S3_SECRET_NAME` yourself, for example
+to `aws-secret` (environment variable
+`TESK_API_TASKMASTER_ENVIRONMENT_TESK_S3_SECRET_NAME`). Earlier taskmasters
+ignore the variable, so it can be set first. Deployments without S3 need no
+changes.
+
+The secret stays an optional volume: if no secret of that name exists, the
+filer starts with an empty `/aws`, and its `s3://` transfers fail for lack of
+credentials. Check the name when you set it.
+
 ### PVCs go with their task
 
 The task's PVC is now owned by the taskmaster's job, like its filer and

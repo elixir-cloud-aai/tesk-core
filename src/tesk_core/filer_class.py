@@ -412,7 +412,16 @@ class Filer:
         )
 
     def add_s3_mount(self) -> None:
-        """Mount the S3 configuration from the secret `aws-secret`, if it exists."""
+        """Mount the S3 configuration from the secret `TESK_S3_SECRET_NAME`.
+
+        The secret's keys `config` and `credentials` are mounted at `/aws`,
+        as an optional volume, only if `TESK_S3_SECRET_NAME` is set (and not
+        blank) in the taskmaster's environment: otherwise no secret is
+        mounted, so that a secret that exists in the namespace for another
+        reason doesn't reach the filer of every task (#185). The AWS
+        variables are set either way; without the secret, they point at
+        files that don't exist.
+        """
         env = self.getEnv()
         env.append({"name": "AWS_CONFIG_FILE", "value": "/aws/config"})
         env.append(
@@ -423,6 +432,9 @@ class Filer:
         )
         env.append({"name": "AWS_SHARED_CREDENTIALS_FILE", "value": "/aws/credentials"})
 
+        secret = os.environ.get("TESK_S3_SECRET_NAME", "").strip()
+        if not secret:
+            return
         self.getVolumeMounts().append(
             {
                 "name": "s3-conf",
@@ -434,7 +446,7 @@ class Filer:
             {
                 "name": "s3-conf",
                 "secret": {
-                    "secretName": "aws-secret",
+                    "secretName": secret,
                     "items": [
                         {"key": "credentials", "path": "credentials"},
                         {"key": "config", "path": "config"},

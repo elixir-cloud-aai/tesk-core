@@ -87,19 +87,48 @@ class TestFilerMounts:
         filer.add_netrc_mount("netrc")
         return filer, pvc
 
-    def test_task_paths_below_prefix(self) -> None:
-        """Test that no task path overlays or contains another filer mount."""
-        filer, _ = self.filer(OVERLAPPING_TASK_PATHS)
+    def assert_task_paths_below_prefix(self, filer: Filer) -> list[str]:
+        """Assert that no task path overlays or contains another filer mount.
+
+        Args:
+            filer: A filer with the overlapping task paths.
+
+        Returns:
+            The mount paths of the filer's other mounts.
+        """
         mounts = filer.getVolumeMounts()
         task = [m["mountPath"] for m in mounts if m["name"] == "task-volume"]
         others = [m["mountPath"] for m in mounts if m["name"] != "task-volume"]
         assert len(task) == len(OVERLAPPING_TASK_PATHS)
-        assert {"/aws", "/jsoninput", "/transfer", "/opt/home/.netrc"} <= set(others)
         for task_mount in task:
             assert isDescendant(TASK_PATH_PREFIX, task_mount)
             for other in others:
                 assert not isDescendant(task_mount, other)
                 assert not isDescendant(other, task_mount)
+        return others
+
+    def test_task_paths_below_prefix(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Test that no task path overlays or contains another filer mount.
+
+        Without an S3 secret (`TESK_S3_SECRET_NAME`), there is no `/aws`.
+        """
+        monkeypatch.delenv("TESK_S3_SECRET_NAME", raising=False)
+        filer, _ = self.filer(OVERLAPPING_TASK_PATHS)
+        others = self.assert_task_paths_below_prefix(filer)
+        assert {"/jsoninput", "/transfer", "/opt/home/.netrc"} <= set(others)
+        assert "/aws" not in others
+
+    def test_task_paths_below_prefix_s3(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Test that no task path overlays or contains the S3 mount `/aws`.
+
+        With `TESK_S3_SECRET_NAME`, `/aws` is mounted from that secret.
+        """
+        monkeypatch.setenv("TESK_S3_SECRET_NAME", "tesk-s3")
+        filer, _ = self.filer(OVERLAPPING_TASK_PATHS)
+        others = self.assert_task_paths_below_prefix(filer)
+        assert {"/aws", "/jsoninput", "/transfer", "/opt/home/.netrc"} <= set(others)
+        volumes = [v for v in filer.getVolumes() if v["name"] == "s3-conf"]
+        assert [v["secret"]["secretName"] for v in volumes] == ["tesk-s3"]
 
     def test_executor_mounts_unchanged(self) -> None:
         """Test that the claim's mounts keep the task's paths."""

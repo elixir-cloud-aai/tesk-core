@@ -250,8 +250,15 @@ neither the credentials nor the user information of URLs.
 `s3://<bucket>/<key>` URLs are transferred with boto3, which reads its
 endpoint and credentials from `/aws/config` and `/aws/credentials`
 (`AWS_CONFIG_FILE`, `AWS_SHARED_CREDENTIALS_FILE`). The taskmaster mounts
-them from the keys `config` and `credentials` of the Kubernetes secret
-`aws-secret`, if it exists. For example, for an S3-compatible store:
+them from the keys `config` and `credentials` of the Kubernetes secret that
+`TESK_S3_SECRET_NAME` names (see [Taskmaster](taskmaster.md#environment-variables));
+without it, the taskmaster gives the filer no S3 credentials (the two
+variables still point at `/aws`, where no files exist). boto3 still looks
+for credentials in the rest of its default chain, for example the
+instance metadata of the node, as it did before when no secret was
+mounted: block the instance metadata service for task pods (for example
+with a network policy) unless every task may use the node's role. For
+example, for an S3-compatible store:
 
 ```ini title="config"
 [default]
@@ -263,6 +270,13 @@ endpoint_url = https://s3.example.org
 aws_access_key_id = <key id>
 aws_secret_access_key = <secret>
 ```
+
+!!! warning "Every task gets the same S3 credentials"
+    The filer of every task gets the secret, so every user who may create
+    tasks can read and write whatever its keys reach. Give the keys only
+    the buckets and rights that all of them may have, and prefer presigned
+    (or otherwise per-task) HTTPS URLs in the tasks' inputs and outputs:
+    they need no S3 credentials.
 
 Directory inputs download every object below the URL's key prefix (all
 pages of the listing, also beyond 1000 objects), keeping the paths below
