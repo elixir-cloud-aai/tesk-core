@@ -171,9 +171,60 @@ progress: when connecting, and between the parts of a response or upload,
 not for the whole transfer, so large files work. The taskmaster passes the
 variable on from its own environment; an empty value counts as unset, and an
 invalid one (not a positive number of at most 1000000) is logged once and
-replaced by the default. Credentials can come from a `.netrc` file (see
-[Credentials from `.netrc`](#credentials-from-netrc)), which `requests`
-reads for the URL's host.
+replaced by the default. Proxies (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`)
+and a CA bundle (`REQUESTS_CA_BUNDLE`) are read from the filer's
+environment, for example from an image of your own.
+
+#### Redirects
+
+The filer follows at most 10 redirects per transfer, to any host, but
+
+- not from `https` to `http` (or any other scheme);
+- for uploads, only those with status 307 or 308, which send the file again
+  to the new URL. Others (301, 302, 303) would turn the upload into a
+  request without the file, whose success would hide that nothing was
+  stored.
+
+A refused redirect fails the transfer, with an error that says why.
+
+#### Credentials
+
+The filer sends credentials (Basic authentication) from the first of these:
+
+1. The entry in a mounted `.netrc` file (see
+   [Credentials from `.netrc`](#credentials-from-netrc)) for the URL's host
+   and port (for example `machine data.example.org:8443`), or else for its
+   host, if `TESK_HTTP_HOSTS` lists the host. The `default` entry is never used:
+   tasks name the hosts, so any user who may create tasks could have it
+   sent to a host of their own. Write hosts in lower case. The filer reads
+   only `$HOME/.netrc` (`/.netrc` if `HOME` is unset), not a file that the
+   variable `NETRC` names.
+2. The user information of the task's URL (`https://user:password@...`).
+
+They go only to the scheme, host and port of the task's URL: after a
+redirect to another one, the filer sends no credentials, also not those of a
+`.netrc` entry for the new host, nor when a later redirect leads back.
+
+`TESK_HTTP_HOSTS` lists the hosts that get their `.netrc` credentials over
+HTTP(S), separated by commas, for example
+`data.example.org,store.example.org:8443,http://files.internal:8080`. The
+taskmaster passes it on to the filer. The rules of
+[`TESK_FTP_HOSTS`](#ftp) for hosts, ports and invalid entries apply, except
+that
+
+- an entry stands for HTTPS, and without a port for port 443;
+- an entry that starts with `http://` stands for plain HTTP instead, and
+  without a port for port 80. The credentials then cross the network
+  unencrypted, so use it only within a network that you trust. (`https://`
+  is allowed, too, and changes nothing.)
+
+Write internationalized host names in their ASCII form (`xn--...`), here
+and in the `.netrc` file; other forms match nothing.
+
+If `TESK_HTTP_HOSTS` doesn't list a URL's host that has an entry in the
+`.netrc` file, or lists one that has none, the filer sends no `.netrc`
+credentials and logs an error, once per run and host. As with FTP, every
+user who may create tasks can use the credentials on the listed hosts.
 
 ### FTP
 
@@ -195,9 +246,18 @@ The filer logs in with the first credentials it finds:
 1. The entry in a mounted `.netrc` file for the URL's host and port as
    written (e.g. `machine ftp.example.org:2121` for
    `ftp://ftp.example.org:2121/data`); for port 21 (or none), the entry for
-   the host with `:21` or without a port (`machine ftp.example.org`);
-   otherwise its `default` entry, if it has one, for any host and port.
-   Hosts are matched as written, including case.
+   the host with `:21` or without a port (`machine ftp.example.org`).
+   Hosts are matched as written, including case. The `default` entry is
+   never used: tasks name the servers, so anyone who may create tasks could
+   have it sent to a server of their own. If the file has one, the filer
+   logs an error that names each server that gets no credentials.
+   If `TESK_HTTP_HOSTS` names the host (with any scheme or port) or has
+   invalid entries, the host's entry is used for FTP only if
+   `TESK_FTP_HOSTS` lists the server, too; otherwise, the filer logs an
+   error. FTP is unencrypted, and an entry
+   doesn't say whether its password is meant for HTTPS only. Entries for
+   other hosts need no listing: if one isn't meant for FTP, give it a port
+   (for example `machine data.example.org:443`).
 2. `TESK_FTP_USERNAME` and `TESK_FTP_PASSWORD`, if both are set (the user
    name not empty) and the URL's host is in `TESK_FTP_HOSTS` (see below).
 3. Anonymously.
@@ -222,7 +282,9 @@ namespace for as long as the job is kept (see `TASK_TTL_SECONDS` in
 [Taskmaster](taskmaster.md#environment-variables)), and the taskmaster logs
 a warning.
 
-`TESK_FTP_HOSTS` lists the hosts that the credentials are sent to,
+`TESK_FTP_HOSTS` lists the hosts that these credentials are sent to, and
+those that may get their `.netrc` entry over FTP although `TESK_HTTP_HOSTS`
+names them,
 separated by commas, e.g.
 `ftp.example.org,data.example.org:2121,[2001:db8::1]`:
 
@@ -250,8 +312,15 @@ neither the credentials nor the user information of URLs.
 `s3://<bucket>/<key>` URLs are transferred with boto3, which reads its
 endpoint and credentials from `/aws/config` and `/aws/credentials`
 (`AWS_CONFIG_FILE`, `AWS_SHARED_CREDENTIALS_FILE`). The taskmaster mounts
-them from the keys `config` and `credentials` of the Kubernetes secret
-`aws-secret`, if it exists. For example, for an S3-compatible store:
+them from the keys `config` and `credentials` of the Kubernetes secret that
+`TESK_S3_SECRET_NAME` names (see [Taskmaster](taskmaster.md#environment-variables));
+without it, the taskmaster gives the filer no S3 credentials (the two
+variables still point at `/aws`, where no files exist). boto3 still looks
+for credentials in the rest of its default chain, for example the
+instance metadata of the node, as it did before when no secret was
+mounted: block the instance metadata service for task pods (for example
+with a network policy) unless every task may use the node's role. For
+example, for an S3-compatible store:
 
 ```ini title="config"
 [default]
@@ -263,6 +332,13 @@ endpoint_url = https://s3.example.org
 aws_access_key_id = <key id>
 aws_secret_access_key = <secret>
 ```
+
+!!! warning "Every task gets the same S3 credentials"
+    The filer of every task gets the secret, so every user who may create
+    tasks can read and write whatever its keys reach. Give the keys only
+    the buckets and rights that all of them may have, and prefer presigned
+    (or otherwise per-task) HTTPS URLs in the tasks' inputs and outputs:
+    they need no S3 credentials.
 
 Directory inputs download every object below the URL's key prefix (all
 pages of the listing, also beyond 1000 objects), keeping the paths below
@@ -314,7 +390,8 @@ the copy.
 If the taskmaster has the environment variable `NETRC_SECRET_NAME`, it mounts
 the key `.netrc` of that Kubernetes secret into the filer as
 `/opt/home/.netrc`, and sets `HOME` to `/opt/home`. The filer then uses it
-for FTP and HTTP(S), as described above. TESK's Helm chart creates such a
+for FTP, and for HTTP(S) with the hosts in `TESK_HTTP_HOSTS`, as described
+above. TESK's Helm chart creates such a
 secret with `ftp.netrcSecret`. A `.netrc` file has one entry per host, or
 per host and port:
 
@@ -328,9 +405,14 @@ login <user>
 password <password>
 ```
 
-For FTP, an entry without a port is used for port 21 only (see
-[FTP](#ftp)); a `default` entry is used for every host and port without an
-entry of its own.
+A `default` entry is never used.
+
+For FTP, an entry without a port is used for port 21 only. If
+`TESK_HTTP_HOSTS` names the host, its entry is used for FTP only if
+`TESK_FTP_HOSTS` lists the server, too (see [FTP](#ftp)).
+
+For HTTP(S), an entry without a port is used for every port that
+`TESK_HTTP_HOSTS` lists for the host (see [Credentials](#credentials)).
 
 ## Pod security
 

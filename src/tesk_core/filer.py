@@ -23,8 +23,8 @@ import os
 import re
 import shutil
 import sys
-from typing import Any, NoReturn
-from urllib.parse import quote, urlparse, urlsplit, urlunsplit
+from typing import Any, BinaryIO, NoReturn
+from urllib.parse import quote, urljoin, urlparse, urlsplit, urlunsplit
 
 import requests
 
@@ -124,27 +124,225 @@ def http_timeout() -> float:
     return timeout
 
 
-def netrc_secrets(url: str) -> list[str]:
-    """Get the `.netrc` credentials that `requests` sends to a URL.
+# Hosts that get their credentials from `.netrc` over HTTP(S)
+HTTP_HOSTS_ENV = "TESK_HTTP_HOSTS"
+# Why a server gets no `.netrc` credentials (see `log_unused_netrc`)
+NO_NETRC_ENTRY = "the file has no credentials for it ('default' isn't used)"
+# The schemes of HTTP(S) URLs, with their default ports
+HTTP_PORTS = {"http": 80, "https": 443}
+# The most redirects followed
+HTTP_MAX_REDIRECTS = 10
+# The redirects that keep the method and the body, so the only ones followed
+# for uploads: `PUT` would turn into `GET` or lose the file with others
+HTTP_UPLOAD_REDIRECTS = frozenset({307, 308})
 
-    For redacting them from log messages: the user name, the password, and
-    both as a Basic authorization value.
+Credentials = tuple[str, str]
+"""A user name and a password."""
+Origin = tuple[str, str, int]
+"""The scheme, host (lower case, IPv6 without brackets) and port of a URL."""
+
+
+class RedirectError(requests.exceptions.RequestException):
+    """A redirect that the filer doesn't follow; the message holds no URL."""
+
+
+class HTTPSession(requests.Session):
+    """A session that leaves redirects to the filer (see `HTTPTransput`)."""
+
+    def get_redirect_target(self, resp: requests.Response) -> None:
+        """Keep `requests` from preparing the request after a redirect.
+
+        It does so even if it isn't to follow it, and so reads the body of
+        the redirect, rewinds the upload and fails on invalid URLs.
+
+        Args:
+            resp: Unused (named as in the base class).
+        """
+
+
+class RequestAuth(requests.auth.AuthBase):
+    """The credentials of one request, or none.
+
+    `requests` looks for credentials itself, in `.netrc` (with its `default`
+    entry) and the URL, unless it is given an authentication: this one, also
+    without credentials, so that only those chosen by the filer are sent.
+    """
+
+    def __init__(self, credentials: Credentials | None) -> None:
+        """Set the credentials.
+
+        Args:
+            credentials: The credentials, if any.
+        """
+        self.credentials = credentials
+
+    def __call__(self, r: requests.PreparedRequest) -> requests.PreparedRequest:
+        """Add the credentials to a request, as Basic authentication.
+
+        Args:
+            r: The request (named as in the base class).
+
+        Returns:
+            The request.
+        """
+        if self.credentials is None:
+            return r
+        return requests.auth.HTTPBasicAuth(*self.credentials)(r)
+
+
+def http_url(url: str) -> str:
+    """Normalize a URL as `requests` does before it connects.
+
+    `requests` and `urlsplit` can find different hosts in a malformed URL
+    (e.g., with a backslash before the `@`); in the normalized one, they agree.
 
     Args:
         url: The URL.
 
     Returns:
-        The credentials, as sent; empty without any.
+        The normalized URL.
+
+    Raises:
+        RequestException: The URL is invalid.
     """
-    try:
-        auth = requests.utils.get_netrc_auth(url)
-    except Exception:
+    return requests.Request("GET", url).prepare().url or ""
+
+
+def http_origin(url: str) -> Origin:
+    """Get the origin of a URL.
+
+    Args:
+        url: An HTTP(S) URL, normalized (see `http_url`).
+
+    Returns:
+        The origin.
+    """
+    parts = urlsplit(url)
+    port = HTTP_PORTS[parts.scheme] if parts.port is None else parts.port
+    return parts.scheme, parts.hostname or "", port
+
+
+def http_host_entry(entry: str) -> Origin | None:
+    """Parse an entry of `TESK_HTTP_HOSTS`.
+
+    Args:
+        entry: `host` or `host:port`, for HTTPS, or either after `https://`
+            or `http://`.
+
+    Returns:
+        The origin that the entry stands for, or `None` if it is invalid.
+    """
+    scheme, separator, netloc = entry.rpartition("://")
+    scheme = scheme.lower() if separator else "https"
+    parts = split_host_port(netloc) if host_entry_valid(netloc) else None
+    if scheme not in HTTP_PORTS or parts is None:
+        return None
+    return scheme, parts[0], parts[1] or HTTP_PORTS[scheme]
+
+
+def http_host_allowed(url: str, hosts: str) -> bool:
+    """Check whether a URL's origin is in a list of hosts.
+
+    Scheme, host (ignoring case) and port must all match exactly, so that
+    credentials go over plain HTTP only where an entry says `http://`.
+
+    Args:
+        url: The URL, normalized (see `http_url`).
+        hosts: Comma-separated entries, as in `TESK_HTTP_HOSTS` (see
+            `http_host_entry`). Invalid ones match nothing.
+
+    Returns:
+        Whether an entry matches.
+    """
+    return http_origin(url) in map(http_host_entry, host_entries(hosts))
+
+
+@functools.cache
+def log_unused_netrc(host: str, reason: str) -> None:
+    """Log, once per process, that a host gets no `.netrc` credentials.
+
+    Args:
+        host: The host.
+        reason: Why it gets none.
+    """
+    # Names the host, not its credentials (semgrep: false positive)
+    logging.error(  # nosemgrep
+        "No credentials from .netrc sent to %s: %s", host, reason
+    )
+
+
+def own_netrc_entries(
+    netrc_file: netrc.netrc,
+) -> dict[str, tuple[str, str | None, str | None]]:
+    """Get the entries of a `.netrc` file without its `default` entry.
+
+    That entry has the key `default`, like one for a host of that name, so
+    a lookup of such a host would return it.
+
+    Args:
+        netrc_file: The `.netrc` file.
+
+    Returns:
+        The entries: login, account and password by host.
+    """
+    return {key: val for key, val in netrc_file.hosts.items() if key != "default"}
+
+
+def http_netrc_credentials(
+    url: str, netrc_file: netrc.netrc | None
+) -> Credentials | None:
+    """Get the `.netrc` credentials for a URL, if they may be sent there.
+
+    Those of the entry for the URL's host and port, or else for its host,
+    if `TESK_HTTP_HOSTS` lists the host (see `http_host_allowed`). Never
+    those of the `default` entry: tasks name the hosts, so anyone who may
+    create tasks could have them sent to a host of their own.
+
+    Args:
+        url: The URL, normalized (see `http_url`).
+        netrc_file: The `.netrc` file, if it was read.
+
+    Returns:
+        The credentials, or `None`.
+    """
+    if netrc_file is None:
+        return None
+    hosts = os.environ.get(HTTP_HOSTS_ENV, "")
+    invalid = sum(http_host_entry(entry) is None for entry in host_entries(hosts))
+    if invalid:
+        log_invalid_hosts(HTTP_HOSTS_ENV, invalid)
+    _, host, port = http_origin(url)
+    name = f"[{host}]" if ":" in host else host
+    entries = own_netrc_entries(netrc_file)
+    entry = entries.get(f"{name}:{port}") or entries.get(name) or entries.get(host)
+    if entry and not any(entry):
+        # An entry without a login and password
+        entry = None
+    if not http_host_allowed(url, hosts):
+        if entry:
+            log_unused_netrc(host, f"{HTTP_HOSTS_ENV} doesn't list it for this URL")
+        return None
+    if not entry:
+        log_unused_netrc(host, NO_NETRC_ENTRY)
+        return None
+    login, account, password = entry
+    return login or account or "", password or ""
+
+
+def credentials_secrets(credentials: Credentials | None) -> list[str]:
+    """Get the values to redact from log messages for credentials.
+
+    Args:
+        credentials: The credentials, if any.
+
+    Returns:
+        The user name, the password, and both as a Basic authorization
+        value; empty without credentials.
+    """
+    if credentials is None:
         return []
-    if not auth:
-        return []
-    user, password = auth
-    basic = base64.b64encode(f"{user}:{password}".encode()).decode()
-    return [user, password, basic]
+    basic = base64.b64encode(":".join(credentials).encode()).decode()
+    return [*credentials, basic]
 
 
 def error_body(req: requests.Response) -> str:
@@ -174,11 +372,109 @@ def error_body(req: requests.Response) -> str:
         return data[:limit].decode("utf-8", errors="replace")
 
 
+def redirect_url(url: str, response: requests.Response) -> str:
+    """Get the URL that a response redirects to.
+
+    Args:
+        url: The URL of the request, normalized (see `http_url`).
+        response: The response, a redirect.
+
+    Returns:
+        The URL, normalized.
+
+    Raises:
+        RedirectError: The URL isn't an HTTP(S) URL, or not an HTTPS one
+            after one.
+        RequestException: The URL is invalid.
+    """
+    redirects = requests.sessions.SessionRedirectMixin()
+    try:
+        # Also a `ValueError` for a header that isn't UTF-8
+        target = urljoin(url, redirects.get_redirect_target(response) or "")
+        before, after = urlsplit(url).scheme, urlsplit(target).scheme
+    except ValueError as err:
+        raise requests.exceptions.InvalidURL("Invalid redirect") from err
+    if after not in HTTP_PORTS or (before == "https" and after != "https"):
+        raise RedirectError(f"Refused redirect from {before} to {after}")
+    return http_url(target)
+
+
 class HTTPTransput(Transput):
-    """Transfer of an input or output over HTTP(S)."""
+    """Transfer of an input or output over HTTP(S).
+
+    Attributes:
+        credentials: The credentials sent to the origin of the URL, if any
+            (set by the request).
+    """
 
     # Names appended to the URL are escaped (`http_join`)
     url_unsafe_chars = ""
+    credentials: Credentials | None = None
+
+    def _request(
+        self,
+        send: Callable[..., requests.Response],
+        upload: BinaryIO | None = None,
+        **kwargs: Any,
+    ) -> requests.Response:
+        """Send a request, and follow its redirects.
+
+        At most `HTTP_MAX_REDIRECTS`, never from HTTPS to another scheme,
+        and for uploads only those that keep the method and the body. The
+        credentials (from `.netrc`, see `http_netrc_credentials`, or else
+        the URL) go to the origin of the URL only, and no longer once a
+        redirect has left it: another origin could otherwise direct requests
+        with the credentials by redirecting back.
+
+        Args:
+            send: The method of a `requests` session for the request.
+            upload: The file to upload, if any: sent whole each time.
+            **kwargs: More arguments for `send`.
+
+        Returns:
+            The response, with the redirects in its `history`.
+
+        Raises:
+            RequestException: The request failed, or a redirect was refused.
+        """
+        url = http_url(self.url)
+        origin = http_origin(url)
+        self.credentials = http_netrc_credentials(url, self.netrc_file)
+        if self.credentials is None:
+            in_url = requests.utils.get_auth_from_url(url)
+            self.credentials = in_url if any(in_url) else None
+        credentials = self.credentials
+        history: list[requests.Response] = []
+        while True:
+            if upload is not None:
+                # An empty file is sent as b'', because requests sends an empty
+                # file object with chunked encoding, which presigned upload
+                # URLs such as S3's reject
+                upload.seek(0)
+                empty = os.fstat(upload.fileno()).st_size == 0
+                kwargs["data"] = b"" if empty else upload
+            response = send(
+                url,
+                auth=RequestAuth(credentials),
+                allow_redirects=False,
+                timeout=http_timeout(),
+                **kwargs,
+            )
+            response.history = list(history)
+            if not response.is_redirect:
+                return response
+            response.close()
+            status = response.status_code
+            if upload is not None and status not in HTTP_UPLOAD_REDIRECTS:
+                raise RedirectError(
+                    f"Refused redirect of an upload with status {status}"
+                )
+            if len(history) == HTTP_MAX_REDIRECTS:
+                raise RedirectError(f"Refused more than {HTTP_MAX_REDIRECTS} redirects")
+            history.append(response)
+            url = redirect_url(url, response)
+            if http_origin(url) != origin:
+                credentials = None
 
     def _status_ok(self, req: requests.Response) -> bool:
         """Check the status of a response, and log it if it isn't 2xx.
@@ -202,7 +498,7 @@ class HTTPTransput(Transput):
                     body_for_log(
                         text,
                         *urls,
-                        secrets=[s for url in urls for s in netrc_secrets(url)],
+                        secrets=credentials_secrets(self.credentials),
                     ),
                 )
             return False
@@ -213,7 +509,8 @@ class HTTPTransput(Transput):
         """Log a failed request.
 
         The message of a requests exception contains the full URL, so only
-        its type is logged, with the URL as in other log messages.
+        its type is logged, with the URL as in other log messages; for a
+        refused redirect, its message.
 
         Args:
             err: The exception of the request.
@@ -221,7 +518,8 @@ class HTTPTransput(Transput):
         Returns:
             1, as the transfer failed.
         """
-        logging.error("%s for %s", type(err).__name__, url_for_log(self.url))
+        reason = err if isinstance(err, RedirectError) else type(err).__name__
+        logging.error("%s for %s", reason, url_for_log(self.url))
         return 1
 
     def download_file(self) -> int:
@@ -237,7 +535,10 @@ class HTTPTransput(Transput):
         """
         opened = False
         try:
-            with requests.get(self.url, timeout=http_timeout(), stream=True) as req:
+            with (
+                HTTPSession() as session,
+                self._request(session.get, stream=True) as req,
+            ):
                 if not self._status_ok(req):
                     return 1
                 with open(self.path, "wb") as file:
@@ -271,18 +572,15 @@ class HTTPTransput(Transput):
             0 on success, otherwise 1.
         """
         # Send the file as bytes, streamed from disk: decoding it as text fails
-        # for binary files and changes some text. An empty file is sent as b''
-        # because requests sends an empty file object with chunked encoding,
-        # which presigned upload URLs such as S3's reject.
+        # for binary files and changes some text.
         try:
             file = open_for_upload(self.path)
         except OSError as err:
             logging.error("Unable to open output %s: %s", self.path, err.strerror)
             return 1
-        with file:
-            data = file if os.fstat(file.fileno()).st_size > 0 else b""
+        with file, HTTPSession() as session:
             try:
-                req = requests.put(self.url, data=data, timeout=http_timeout())
+                req = self._request(session.put, file)
             except requests.exceptions.RequestException as err:
                 return self._request_failed(err)
 
@@ -697,8 +995,8 @@ def split_host_port(netloc: str) -> tuple[str, int | None] | None:
     return parts.hostname, port
 
 
-def ftp_host_entries(hosts: str) -> list[str]:
-    """Split `TESK_FTP_HOSTS` into its entries.
+def host_entries(hosts: str) -> list[str]:
+    """Split `TESK_FTP_HOSTS` or `TESK_HTTP_HOSTS` into its entries.
 
     Args:
         hosts: Comma-separated entries.
@@ -718,7 +1016,7 @@ def ftp_host_allowed(netloc: str, hosts: str) -> bool:
     brackets). Hosts match exactly, ignoring case. An entry without a port
     matches the default port, 21, only, and one with a port only that port;
     URLs without a port have port 21. Invalid entries (see
-    `ftp_host_entry_valid`) match nothing.
+    `host_entry_valid`) match nothing.
 
     Args:
         netloc: The network location of the URL.
@@ -731,8 +1029,8 @@ def ftp_host_allowed(netloc: str, hosts: str) -> bool:
     if target is None:
         return False
     host, port = target
-    for entry in ftp_host_entries(hosts):
-        allowed = split_host_port(entry) if ftp_host_entry_valid(entry) else None
+    for entry in host_entries(hosts):
+        allowed = split_host_port(entry) if host_entry_valid(entry) else None
         if allowed is None or allowed[0] != host:
             continue
         if (allowed[1] or ftplib.FTP_PORT) == (port or ftplib.FTP_PORT):
@@ -740,8 +1038,10 @@ def ftp_host_allowed(netloc: str, hosts: str) -> bool:
     return False
 
 
-def ftp_host_entry_valid(entry: str) -> bool:
-    """Check whether an entry of `TESK_FTP_HOSTS` is `host` or `host:port`.
+def host_entry_valid(entry: str) -> bool:
+    """Check whether an entry of a list of hosts is `host` or `host:port`.
+
+    For `TESK_FTP_HOSTS`, and `TESK_HTTP_HOSTS` after the scheme, if any.
 
     Args:
         entry: The entry, without surrounding spaces.
@@ -764,19 +1064,21 @@ def ftp_host_entry_valid(entry: str) -> bool:
 
 
 @functools.cache
-def log_invalid_ftp_hosts(count: int) -> None:
-    """Log, once per process, that entries of `TESK_FTP_HOSTS` are invalid.
+def log_invalid_hosts(variable: str, count: int) -> None:
+    """Log, once per process, that entries of a list of hosts are invalid.
 
     The entries aren't logged, in case one contains credentials.
 
     Args:
+        variable: The environment variable with the list.
         count: The number of invalid entries.
     """
     logging.error(
         "%s has %d invalid entries, which match no host: use host or "
-        "host:port, separated by commas.",
-        FTP_HOSTS_ENV,
+        "host:port%s, separated by commas.",
+        variable,
         count,
+        " (after http:// for plain HTTP)" if variable == HTTP_HOSTS_ENV else "",
     )
 
 
@@ -815,13 +1117,13 @@ def ftp_env_credentials(netloc: str) -> tuple[str, str] | None:
     if not user or password is None:
         return None
     hosts = os.environ.get(FTP_HOSTS_ENV, "")
-    entries = ftp_host_entries(hosts)
+    entries = host_entries(hosts)
     if not entries:
         log_missing_ftp_hosts()
         return None
-    invalid = sum(not ftp_host_entry_valid(entry) for entry in entries)
+    invalid = sum(not host_entry_valid(entry) for entry in entries)
     if invalid:
-        log_invalid_ftp_hosts(invalid)
+        log_invalid_hosts(FTP_HOSTS_ENV, invalid)
     if not ftp_host_allowed(netloc, hosts):
         logging.debug(
             "FTP host %s is not in %s; logging in anonymously",
@@ -850,16 +1152,49 @@ def netloc_host(netloc: str) -> str:
     return host.partition(":")[0]
 
 
+def ftp_netrc_allowed(netloc: str, host: str) -> bool:
+    """Check whether an FTP server may get its own `.netrc` entry.
+
+    Args:
+        netloc: The network location of the URL.
+        host: Its host, in lower case.
+
+    Returns:
+        Whether `TESK_FTP_HOSTS` lists the server, or `TESK_HTTP_HOSTS`
+        doesn't name its host (with any scheme and port). Invalid entries
+        of `TESK_HTTP_HOSTS` could be meant for any host, and names that
+        aren't ASCII (on either side) could be another form of one.
+    """
+    entries = host_entries(os.environ.get(HTTP_HOSTS_ENV, ""))
+    origins = [http_host_entry(entry) for entry in entries]
+    invalid = origins.count(None)
+    if invalid:
+        log_invalid_hosts(HTTP_HOSTS_ENV, invalid)
+    named = any(
+        origin is None
+        or origin[1] == host
+        or not (origin[1].isascii() and host.isascii())
+        for origin in origins
+    )
+    return not named or ftp_host_allowed(netloc, os.environ.get(FTP_HOSTS_ENV, ""))
+
+
 def ftp_login(ftp_connection: FTP, netloc: str, netrc_file: netrc.netrc | None) -> None:
     """Log in to an FTP server.
 
     With the first credentials found: the `.netrc` entry for the host and
-    port, the one for the host (only for the default port, 21), or the
-    `default` entry, if `.netrc` was read; otherwise `TESK_FTP_USERNAME` and
+    port, or the one for the host (only for the default port, 21), if
+    `.netrc` was read; otherwise `TESK_FTP_USERNAME` and
     `TESK_FTP_PASSWORD`, if both are set and the host is in
     `TESK_FTP_HOSTS` (see `ftp_env_credentials`). Without credentials, if
     they are refused, or if the host can't be parsed the same way as for
     the connection, anonymously.
+
+    Never with the `default` entry of `.netrc`: tasks name the servers, so
+    anyone who may create tasks could have it sent to a server of their
+    own. With a server's own entry only if `TESK_FTP_HOSTS` lists the
+    server or `TESK_HTTP_HOSTS` doesn't name its host: an entry doesn't say
+    what it is for, and FTP would send a password for HTTPS unencrypted.
 
     Args:
         ftp_connection: The connection.
@@ -870,6 +1205,8 @@ def ftp_login(ftp_connection: FTP, netloc: str, netrc_file: netrc.netrc | None) 
     user = None
     password: str | None = None
     creds: tuple[str, str | None, str | None] | None = None
+    # Why the `.netrc` file has no credentials for the server
+    unused = None
     target = split_host_port(netloc)
     host = netloc_host(netloc)
     # `FTPTransput` connects to the host of `split_host_port`; the `.netrc`
@@ -881,21 +1218,31 @@ def ftp_login(ftp_connection: FTP, netloc: str, netrc_file: netrc.netrc | None) 
         return
     if netrc_file is not None:
         # An entry for the host and port as written; for the default port,
-        # one for the host with `:21`, or without a port; then the `default`
-        # entry
+        # one for the host with `:21`, or without a port. A host can be
+        # named `default`, too
         written = netloc.rpartition("@")[2]
-        creds = netrc_file.hosts.get(written)
+        entries = own_netrc_entries(netrc_file)
+        creds = entries.get(written)
         if not creds and (target[1] or ftplib.FTP_PORT) == ftplib.FTP_PORT:
             bare = written[: written.index("]") + 1] if "]" in written else host
-            creds = netrc_file.hosts.get(f"{bare}:{ftplib.FTP_PORT}")
-            creds = creds or netrc_file.hosts.get(bare) or netrc_file.hosts.get(host)
-        creds = creds or netrc_file.hosts.get("default")
+            creds = entries.get(f"{bare}:{ftplib.FTP_PORT}")
+            creds = creds or entries.get(bare) or entries.get(host)
+        if creds and not ftp_netrc_allowed(netloc, target[0]):
+            creds = None
+            unused = (
+                f"{HTTP_HOSTS_ENV} names the host or has invalid entries, and "
+                f"{FTP_HOSTS_ENV} doesn't list it for this URL"
+            )
+        elif not creds and "default" in netrc_file.hosts:
+            unused = NO_NETRC_ENTRY
     if creds:
         user, _, password = creds
     else:
         env_creds = ftp_env_credentials(netloc)
         if env_creds:
             user, password = env_creds
+        elif unused:
+            log_unused_netrc(netloc.rpartition("@")[2], unused)
 
     if user:
         try:
