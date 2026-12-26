@@ -246,9 +246,18 @@ The filer logs in with the first credentials it finds:
 1. The entry in a mounted `.netrc` file for the URL's host and port as
    written (e.g. `machine ftp.example.org:2121` for
    `ftp://ftp.example.org:2121/data`); for port 21 (or none), the entry for
-   the host with `:21` or without a port (`machine ftp.example.org`);
-   otherwise its `default` entry, if it has one, for any host and port.
-   Hosts are matched as written, including case.
+   the host with `:21` or without a port (`machine ftp.example.org`).
+   Hosts are matched as written, including case. The `default` entry is
+   never used: tasks name the servers, so anyone who may create tasks could
+   have it sent to a server of their own. If the file has one, the filer
+   logs an error that names each server that gets no credentials.
+   If `TESK_HTTP_HOSTS` names the host (with any scheme or port) or has
+   invalid entries, the host's entry is used for FTP only if
+   `TESK_FTP_HOSTS` lists the server, too; otherwise, the filer logs an
+   error. FTP is unencrypted, and an entry
+   doesn't say whether its password is meant for HTTPS only. Entries for
+   other hosts need no listing: if one isn't meant for FTP, give it a port
+   (for example `machine data.example.org:443`).
 2. `TESK_FTP_USERNAME` and `TESK_FTP_PASSWORD`, if both are set (the user
    name not empty) and the URL's host is in `TESK_FTP_HOSTS` (see below).
 3. Anonymously.
@@ -273,7 +282,9 @@ namespace for as long as the job is kept (see `TASK_TTL_SECONDS` in
 [Taskmaster](taskmaster.md#environment-variables)), and the taskmaster logs
 a warning.
 
-`TESK_FTP_HOSTS` lists the hosts that the credentials are sent to,
+`TESK_FTP_HOSTS` lists the hosts that these credentials are sent to, and
+those that may get their `.netrc` entry over FTP although `TESK_HTTP_HOSTS`
+names them,
 separated by commas, e.g.
 `ftp.example.org,data.example.org:2121,[2001:db8::1]`:
 
@@ -394,13 +405,14 @@ login <user>
 password <password>
 ```
 
-For FTP, an entry without a port is used for port 21 only (see
-[FTP](#ftp)); a `default` entry is used for every host and port without an
-entry of its own, so any FTP server that a task names gets it.
+A `default` entry is never used.
+
+For FTP, an entry without a port is used for port 21 only. If
+`TESK_HTTP_HOSTS` names the host, its entry is used for FTP only if
+`TESK_FTP_HOSTS` lists the server, too (see [FTP](#ftp)).
 
 For HTTP(S), an entry without a port is used for every port that
-`TESK_HTTP_HOSTS` lists for the host, and a `default` entry is never used
-(see [Credentials](#credentials)).
+`TESK_HTTP_HOSTS` lists for the host (see [Credentials](#credentials)).
 
 ## Pod security
 

@@ -126,6 +126,8 @@ def http_timeout() -> float:
 
 # Hosts that get their credentials from `.netrc` over HTTP(S)
 HTTP_HOSTS_ENV = "TESK_HTTP_HOSTS"
+# Why a server gets no `.netrc` credentials (see `log_unused_netrc`)
+NO_NETRC_ENTRY = "the file has no credentials for it ('default' isn't used)"
 # The schemes of HTTP(S) URLs, with their default ports
 HTTP_PORTS = {"http": 80, "https": 443}
 # The most redirects followed
@@ -269,6 +271,23 @@ def log_unused_netrc(host: str, reason: str) -> None:
     )
 
 
+def own_netrc_entries(
+    netrc_file: netrc.netrc,
+) -> dict[str, tuple[str, str | None, str | None]]:
+    """Get the entries of a `.netrc` file without its `default` entry.
+
+    That entry has the key `default`, like one for a host of that name, so
+    a lookup of such a host would return it.
+
+    Args:
+        netrc_file: The `.netrc` file.
+
+    Returns:
+        The entries: login, account and password by host.
+    """
+    return {key: val for key, val in netrc_file.hosts.items() if key != "default"}
+
+
 def http_netrc_credentials(
     url: str, netrc_file: netrc.netrc | None
 ) -> Credentials | None:
@@ -294,8 +313,7 @@ def http_netrc_credentials(
         log_invalid_hosts(HTTP_HOSTS_ENV, invalid)
     _, host, port = http_origin(url)
     name = f"[{host}]" if ":" in host else host
-    # A host can be named `default`, too
-    entries = {key: val for key, val in netrc_file.hosts.items() if key != "default"}
+    entries = own_netrc_entries(netrc_file)
     entry = entries.get(f"{name}:{port}") or entries.get(name) or entries.get(host)
     if entry and not any(entry):
         # An entry without a login and password
@@ -305,9 +323,7 @@ def http_netrc_credentials(
             log_unused_netrc(host, f"{HTTP_HOSTS_ENV} doesn't list it for this URL")
         return None
     if not entry:
-        log_unused_netrc(
-            host, "the file has no credentials for it ('default' isn't used)"
-        )
+        log_unused_netrc(host, NO_NETRC_ENTRY)
         return None
     login, account, password = entry
     return login or account or "", password or ""
@@ -1136,16 +1152,49 @@ def netloc_host(netloc: str) -> str:
     return host.partition(":")[0]
 
 
+def ftp_netrc_allowed(netloc: str, host: str) -> bool:
+    """Check whether an FTP server may get its own `.netrc` entry.
+
+    Args:
+        netloc: The network location of the URL.
+        host: Its host, in lower case.
+
+    Returns:
+        Whether `TESK_FTP_HOSTS` lists the server, or `TESK_HTTP_HOSTS`
+        doesn't name its host (with any scheme and port). Invalid entries
+        of `TESK_HTTP_HOSTS` could be meant for any host, and names that
+        aren't ASCII (on either side) could be another form of one.
+    """
+    entries = host_entries(os.environ.get(HTTP_HOSTS_ENV, ""))
+    origins = [http_host_entry(entry) for entry in entries]
+    invalid = origins.count(None)
+    if invalid:
+        log_invalid_hosts(HTTP_HOSTS_ENV, invalid)
+    named = any(
+        origin is None
+        or origin[1] == host
+        or not (origin[1].isascii() and host.isascii())
+        for origin in origins
+    )
+    return not named or ftp_host_allowed(netloc, os.environ.get(FTP_HOSTS_ENV, ""))
+
+
 def ftp_login(ftp_connection: FTP, netloc: str, netrc_file: netrc.netrc | None) -> None:
     """Log in to an FTP server.
 
     With the first credentials found: the `.netrc` entry for the host and
-    port, the one for the host (only for the default port, 21), or the
-    `default` entry, if `.netrc` was read; otherwise `TESK_FTP_USERNAME` and
+    port, or the one for the host (only for the default port, 21), if
+    `.netrc` was read; otherwise `TESK_FTP_USERNAME` and
     `TESK_FTP_PASSWORD`, if both are set and the host is in
     `TESK_FTP_HOSTS` (see `ftp_env_credentials`). Without credentials, if
     they are refused, or if the host can't be parsed the same way as for
     the connection, anonymously.
+
+    Never with the `default` entry of `.netrc`: tasks name the servers, so
+    anyone who may create tasks could have it sent to a server of their
+    own. With a server's own entry only if `TESK_FTP_HOSTS` lists the
+    server or `TESK_HTTP_HOSTS` doesn't name its host: an entry doesn't say
+    what it is for, and FTP would send a password for HTTPS unencrypted.
 
     Args:
         ftp_connection: The connection.
@@ -1156,6 +1205,8 @@ def ftp_login(ftp_connection: FTP, netloc: str, netrc_file: netrc.netrc | None) 
     user = None
     password: str | None = None
     creds: tuple[str, str | None, str | None] | None = None
+    # Why the `.netrc` file has no credentials for the server
+    unused = None
     target = split_host_port(netloc)
     host = netloc_host(netloc)
     # `FTPTransput` connects to the host of `split_host_port`; the `.netrc`
@@ -1167,21 +1218,31 @@ def ftp_login(ftp_connection: FTP, netloc: str, netrc_file: netrc.netrc | None) 
         return
     if netrc_file is not None:
         # An entry for the host and port as written; for the default port,
-        # one for the host with `:21`, or without a port; then the `default`
-        # entry
+        # one for the host with `:21`, or without a port. A host can be
+        # named `default`, too
         written = netloc.rpartition("@")[2]
-        creds = netrc_file.hosts.get(written)
+        entries = own_netrc_entries(netrc_file)
+        creds = entries.get(written)
         if not creds and (target[1] or ftplib.FTP_PORT) == ftplib.FTP_PORT:
             bare = written[: written.index("]") + 1] if "]" in written else host
-            creds = netrc_file.hosts.get(f"{bare}:{ftplib.FTP_PORT}")
-            creds = creds or netrc_file.hosts.get(bare) or netrc_file.hosts.get(host)
-        creds = creds or netrc_file.hosts.get("default")
+            creds = entries.get(f"{bare}:{ftplib.FTP_PORT}")
+            creds = creds or entries.get(bare) or entries.get(host)
+        if creds and not ftp_netrc_allowed(netloc, target[0]):
+            creds = None
+            unused = (
+                f"{HTTP_HOSTS_ENV} names the host or has invalid entries, and "
+                f"{FTP_HOSTS_ENV} doesn't list it for this URL"
+            )
+        elif not creds and "default" in netrc_file.hosts:
+            unused = NO_NETRC_ENTRY
     if creds:
         user, _, password = creds
     else:
         env_creds = ftp_env_credentials(netloc)
         if env_creds:
             user, password = env_creds
+        elif unused:
+            log_unused_netrc(netloc.rpartition("@")[2], unused)
 
     if user:
         try:
