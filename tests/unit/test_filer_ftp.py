@@ -380,6 +380,43 @@ def test_ftp_login_netrc_default_ignored(
     assert "pass" not in caplog.text
 
 
+@pytest.mark.parametrize(
+    ("host", "http_hosts", "ftp_hosts", "sent"),
+    [
+        ("b\u00fccher.example", "xn--bcher-kva.example", None, False),
+        ("xn--bcher-kva.example", "b\u00fccher.example", None, False),
+        ("b\u00fccher.example", "a.org", "b\u00fccher.example", True),
+        ("b\u00fccher.example", "", None, True),
+    ],
+)
+def test_ftp_login_netrc_http_host_idn(
+    tmp_path: Path, host: str, http_hosts: str, ftp_hosts: str | None, sent: bool
+) -> None:
+    """Test that another form of an internationalized name needs a listing.
+
+    The forms aren't converted, so with `TESK_HTTP_HOSTS`, a name that isn't
+    ASCII could be any of its hosts.
+
+    Args:
+        tmp_path: The temporary directory of the test.
+        host: The host of the URL and of the `.netrc` entry.
+        http_hosts: The value of `TESK_HTTP_HOSTS`.
+        ftp_hosts: The value of `TESK_FTP_HOSTS`, or `None` if it is unset.
+        sent: Whether the server gets the credentials.
+    """
+    # Python 3.10 can't parse names that aren't ASCII
+    netrc_file = default_netrc(tmp_path)
+    netrc_file.hosts = {host: ("host_user", "", "host_pass")}
+    conn = MagicMock()
+    env = {"TESK_HTTP_HOSTS": http_hosts}
+    if ftp_hosts is not None:
+        env["TESK_FTP_HOSTS"] = ftp_hosts
+    with mock.patch.dict("os.environ", env, clear=True):
+        ftp_login(conn, host, netrc_file)
+    login = mock.call("host_user", "host_pass") if sent else mock.call()
+    assert conn.login.call_args_list == [login]
+
+
 def test_ftp_login_netrc_default_env_credentials(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:

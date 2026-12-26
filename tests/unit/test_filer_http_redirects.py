@@ -355,6 +355,8 @@ def test_without_netrc(web: Web, tmp_path: Path, home: Path) -> None:
 
 def test_ftp_ignores_default_entry(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Test that FTP doesn't use the `default` entry, either."""
+    for variable in ("TESK_FTP_USERNAME", "TESK_FTP_PASSWORD", "TESK_FTP_HOSTS"):
+        monkeypatch.delenv(variable, raising=False)
     monkeypatch.setenv("TESK_HTTP_HOSTS", "data.example.org")
     with (
         patch("tesk_core.filer.FTP") as ftp,

@@ -1162,14 +1162,20 @@ def ftp_netrc_allowed(netloc: str, host: str) -> bool:
     Returns:
         Whether `TESK_FTP_HOSTS` lists the server, or `TESK_HTTP_HOSTS`
         doesn't name its host (with any scheme and port). Invalid entries
-        of `TESK_HTTP_HOSTS` could be meant for any host.
+        of `TESK_HTTP_HOSTS` could be meant for any host, and names that
+        aren't ASCII (on either side) could be another form of one.
     """
     entries = host_entries(os.environ.get(HTTP_HOSTS_ENV, ""))
     origins = [http_host_entry(entry) for entry in entries]
     invalid = origins.count(None)
     if invalid:
         log_invalid_hosts(HTTP_HOSTS_ENV, invalid)
-    named = any(origin is None or origin[1] == host for origin in origins)
+    named = any(
+        origin is None
+        or origin[1] == host
+        or not (origin[1].isascii() and host.isascii())
+        for origin in origins
+    )
     return not named or ftp_host_allowed(netloc, os.environ.get(FTP_HOSTS_ENV, ""))
 
 
