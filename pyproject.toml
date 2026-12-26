@@ -23,9 +23,10 @@ classifiers = [
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
 ]
-# CI tests every version from this one to 3.13; the images use the Python of
-# their Alpine base image (`containers/`)
+# CI tests every version from this one to 3.14, which must include the Python
+# of the images' Alpine base image (`containers/`; checked in CI)
 requires-python = ">=3.10"
 license = "Apache-2.0"
 dynamic = ["version"]

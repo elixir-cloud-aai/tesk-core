@@ -31,6 +31,12 @@ can pull from, and set the image names and tags in TESK's Helm chart (see
 [Configuration](https://tesk.readthedocs.io/en/latest/configuration/) in the
 TESK documentation).
 
+The images run the Python version that their Alpine base image packages. CI
+must test that version: the job `End-to-end test` fails if the matrix of the
+job `test` in `.github/workflows/ci.yml` lacks it. If a new Alpine version
+brings a new Python version, add it to the matrix and to the classifiers in
+`pyproject.toml`, and fix what fails.
+
 ## Dependencies
 
 `pyproject.toml` holds the package's metadata and dependencies: the runtime
@@ -143,8 +149,8 @@ The workflow `CI` (`.github/workflows/ci.yml`) checks every pull request to
 |---|---|
 | `PR title` | The title follows Conventional Commits, at most 50 characters (squash merges use it as the commit message). |
 | `Lint` | The hooks of `.pre-commit-config.yaml` (ruff, mypy, actionlint, gitleaks, file checks), the lock file (`uv lock --check`), and the citation metadata (`CITATION.cff`, cffconvert). |
-| `Test (Python …)` | The tests on Python 3.10 to 3.13, with coverage to Codecov. |
-| `End-to-end test` | The end-to-end tests on a kind cluster, with both images built from the commit (see [End-to-end tests](#end-to-end-tests)). |
+| `Test (Python …)` | The tests on Python 3.10 to 3.14, with coverage to Codecov. |
+| `End-to-end test` | The end-to-end tests on a kind cluster, with both images built from the commit (see [End-to-end tests](#end-to-end-tests)), and a check that `Test` covers the images' Python version (see [Images](#images)). |
 | `Docs` | These docs, built strictly. |
 | `Scan image (…)` | Trivy scan of the taskmaster and filer images: fails on critical and high vulnerabilities that have a fix. Accepted findings are listed in `.trivyignore.yaml`, with a reason and an expiry date. |
 | `CI passed` | The gate: the only required check. |
