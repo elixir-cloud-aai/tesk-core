@@ -1,8 +1,8 @@
-"""Integration tests of the filer's HTTP uploads, against a local HTTP server."""
+"""Integration tests of the filer's HTTP transfers, against a local HTTP server."""
 
 from collections.abc import Iterator
 from email.message import Message
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 import os
 from pathlib import Path
 import threading
@@ -137,3 +137,88 @@ def test_upload_dir_keeps_non_utf8_file_names(
         b"/upload/dir/caf\xe9.txt",
         b"/upload/dir/ok.txt",
     ]
+
+
+@pytest.fixture
+def redirect_server() -> Iterator[tuple[str, Received]]:
+    """Run a local HTTP server that redirects each request once.
+
+    `/<status>/target` redirects with the status to `/target`, and sets a
+    cookie; `/target` answers with status 200 and its path.
+
+    Yields:
+        The base URL of the server and the list of the received requests,
+        each as path, headers and body.
+    """
+    received: Received = []
+
+    class Handler(BaseHTTPRequestHandler):
+        """Request handler that redirects."""
+
+        protocol_version = "HTTP/1.1"
+
+        def answer(self) -> None:
+            """Record the request, and redirect or answer it."""
+            length = int(self.headers.get("Content-Length", 0))
+            received.append((self.path, self.headers, self.rfile.read(length)))
+            body = self.path.encode()
+            if self.path != "/target":
+                self.send_response(int(self.path.split("/")[1]))
+                self.send_header("Location", "/target")
+                self.send_header("Set-Cookie", "session=1; Path=/")
+            else:
+                self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        do_GET = do_PUT = answer
+
+        def log_message(self, format: str, *args: Any) -> None:
+            """Keep the output of the tests clean.
+
+            Args:
+                format: Unused.
+                *args: Unused.
+            """
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_port}", received
+    server.shutdown()
+    server.server_close()
+
+
+def test_download_follows_redirect(
+    redirect_server: tuple[str, Received], tmp_path: Path
+) -> None:
+    """Test that a redirected download gets the target, with its cookies."""
+    url, received = redirect_server
+    path = tmp_path / "input"
+    assert HTTPTransput(str(path), url + "/302/target", Type.File).download() == 0
+    assert path.read_bytes() == b"/target"
+    assert [headers["Cookie"] for _, headers, _ in received] == [None, "session=1"]
+
+
+@pytest.mark.parametrize("content", [b"data" * 100_000, b""], ids=["large", "empty"])
+def test_upload_follows_redirect(
+    redirect_server: tuple[str, Received], tmp_path: Path, content: bytes
+) -> None:
+    """Test that a redirected upload is sent whole to the target."""
+    url, received = redirect_server
+    path = Path(os.path.realpath(tmp_path)) / "output"
+    path.write_bytes(content)
+    assert HTTPTransput(str(path), url + "/307/target", Type.File).upload() == 0
+    assert [name for name, _, _ in received] == ["/307/target", "/target"]
+    assert [body for _, _, body in received] == [content, content]
+
+
+def test_upload_refuses_redirect_that_loses_file(
+    redirect_server: tuple[str, Received], tmp_path: Path
+) -> None:
+    """Test that an upload isn't turned into a download, which would succeed."""
+    url, received = redirect_server
+    path = Path(os.path.realpath(tmp_path)) / "output"
+    path.write_bytes(b"data")
+    assert HTTPTransput(str(path), url + "/302/target", Type.File).upload() == 1
+    assert [name for name, _, _ in received] == ["/302/target"]

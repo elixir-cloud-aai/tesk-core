@@ -330,6 +330,11 @@ class Filer:
         http_timeout = os.environ.get("FILER_HTTP_TIMEOUT")
         if http_timeout is not None:
             env.append({"name": "FILER_HTTP_TIMEOUT", "value": http_timeout})
+        # The hosts that get their `.netrc` credentials over HTTP(S) (as
+        # `filer.HTTP_HOSTS_ENV`), also for a `.netrc` file of the image
+        http_hosts = os.environ.get("TESK_HTTP_HOSTS")
+        if http_hosts is not None:
+            env.append({"name": "TESK_HTTP_HOSTS", "value": http_hosts})
 
         if json_pvc:
             self.getVolumeMounts().append(

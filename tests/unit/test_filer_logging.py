@@ -54,7 +54,7 @@ def test_http_download_logs_no_query(
     mocker: MockerFixture, tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Test that downloads log the URL without its query string."""
-    mocker.patch("requests.get", return_value=_response(200))
+    mocker.patch("requests.Session.get", return_value=_response(200))
     caplog.set_level(logging.DEBUG)
     HTTPTransput(str(tmp_path / "a.txt"), URL, Type.File).download()
 
@@ -67,7 +67,7 @@ def test_http_upload_dir_logs_no_query(
 ) -> None:
     """Test that uploads, also of directory files, log URLs without queries."""
     (tmp_path / "f.txt").write_text("x")
-    mocker.patch("requests.put", return_value=_response(200))
+    mocker.patch("requests.Session.put", return_value=_response(200))
     caplog.set_level(logging.DEBUG)
     HTTPTransput(str(tmp_path), URL, Type.Directory).upload()
 
@@ -86,7 +86,7 @@ def test_http_request_error_logs_no_query(
     path = tmp_path / "a.txt"
     path.write_text("x")
     mocker.patch(
-        "requests." + method,
+        "requests.Session." + method,
         side_effect=ConnectionError(
             "Max retries exceeded with url: /bucket/a.txt?" + QUERY
         ),

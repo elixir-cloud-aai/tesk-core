@@ -22,7 +22,7 @@ from tesk_core.filer import (
     ftp_login,
     ftp_make_dirs,
     ftp_upload_file,
-    log_invalid_ftp_hosts,
+    log_invalid_hosts,
     log_missing_ftp_hosts,
     netloc_host,
     process_file,
@@ -39,10 +39,10 @@ def _reset_missing_hosts_log() -> Iterator[None]:
         Nothing; resets before and after the test.
     """
     log_missing_ftp_hosts.cache_clear()
-    log_invalid_ftp_hosts.cache_clear()
+    log_invalid_hosts.cache_clear()
     yield
     log_missing_ftp_hosts.cache_clear()
-    log_invalid_ftp_hosts.cache_clear()
+    log_invalid_hosts.cache_clear()
 
 
 @pytest.mark.parametrize(

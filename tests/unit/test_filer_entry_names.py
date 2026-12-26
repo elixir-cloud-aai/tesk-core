@@ -197,8 +197,9 @@ def test_http_directory_entry_names_are_escaped(
     tmp_path: Path, mocker: MockerFixture
 ) -> None:
     """Test that HTTP(S) directory uploads keep such names, escaped."""
-    put = mocker.patch("tesk_core.filer.requests.put")
+    put = mocker.patch("tesk_core.filer.requests.Session.put")
     put.return_value.status_code = 201
+    put.return_value.is_redirect = False
     write(tmp_path / "a#1")
 
     filedata = directory(tmp_path, "https://example.org/out")
@@ -367,8 +368,9 @@ def test_http_wildcard_match_names_are_escaped(
     tmp_path: Path, mocker: MockerFixture
 ) -> None:
     """Test that HTTP(S) wildcard matches keep such names, escaped."""
-    put = mocker.patch("tesk_core.filer.requests.put")
+    put = mocker.patch("tesk_core.filer.requests.Session.put")
     put.return_value.status_code = 201
+    put.return_value.is_redirect = False
     write(tmp_path / "a#1;2.txt")
 
     filedata = {
