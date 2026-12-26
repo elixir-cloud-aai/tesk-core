@@ -132,7 +132,8 @@ string. The entries come in the order of the outputs; within an output,
 wildcard matches by path, and in a directory the files by name before
 those of its subdirectories. The line holds no URLs, which may carry
 credentials (e.g. presigned URLs), so that they don't reach the pod's log:
-the taskmaster derives them from the task. Empty directories give no
+the taskmaster derives them from the task, without user info and, for
+HTTP(S) outputs, without query and fragment. Empty directories give no
 entries. Wildcard outputs without `path_prefix` (TES 1.0) give none
 either. The line can be long, with one entry per file; entries beyond
 100,000 bytes are left out, with a warning (shown with `--debug`). If an

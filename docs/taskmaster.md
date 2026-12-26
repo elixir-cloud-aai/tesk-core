@@ -99,9 +99,10 @@ for all of a job's annotations: if the list is longer, the last entries are
 left out, with a warning. If the log can't be read, has no valid line, or
 the job can't be patched, or any other error occurs, the taskmaster logs a
 warning and the task completes without the annotation; the outputs are
-uploaded either way. The URLs are those of the task, so the annotation
-holds credentials only where the task's URLs do, like the task stored
-with the taskmaster's job.
+uploaded either way. The URLs are those of the task without user info
+and, for HTTP(S) outputs, without the fragment and the query, which can hold
+a signature or token that allows uploads (e.g. presigned URLs). The URLs of
+other schemes keep `?` and what follows, as in the task.
 This uses the role's existing permissions (`list` on `pods`, `get` on
 `pods/log`, `patch` on `jobs`).
 
