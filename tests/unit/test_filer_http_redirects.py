@@ -331,12 +331,18 @@ def test_url_credentials_sent(web: Web, tmp_path: Path) -> None:
 
 
 def test_empty_entry_keeps_url_credentials(
-    web: Web, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, home: Path
+    web: Web, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Test that an entry without credentials doesn't replace the URL's."""
-    (home / ".netrc").write_text('machine data.example.org login "" password ""\n')
+    """Test that an entry without credentials doesn't replace the URL's.
+
+    The entry is set as Python 3.11 and later parse it: 3.10 refuses it.
+    """
     monkeypatch.setenv("TESK_HTTP_HOSTS", "data.example.org")
-    assert download(tmp_path, "https://me:my-secret@data.example.org/a") == 0
+    url = "https://me:my-secret@data.example.org/a"
+    transfer = HTTPTransput(str(tmp_path / "in"), url, Type.File)
+    assert transfer.netrc_file is not None
+    transfer.netrc_file.hosts["data.example.org"] = ("", "", "")
+    assert transfer.download() == 0
     assert web.auth == [basic("me", "my-secret")]
 
 
