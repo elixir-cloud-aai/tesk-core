@@ -406,8 +406,9 @@ password <password>
 
 A `default` entry is never used.
 
-For FTP, an entry without a port is used for port 21 only (see
-[FTP](#ftp)).
+For FTP, an entry without a port is used for port 21 only. If
+`TESK_HTTP_HOSTS` names the host, its entry is used for FTP only if
+`TESK_FTP_HOSTS` lists the server, too (see [FTP](#ftp)).
 
 For HTTP(S), an entry without a port is used for every port that
 `TESK_HTTP_HOSTS` lists for the host (see [Credentials](#credentials)).

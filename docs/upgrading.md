@@ -73,6 +73,10 @@ If tasks use HTTP(S) with credentials from the file:
    no value for it yet: add the variable to the TESK API's deployment
    yourself, and check that it is still there after each `helm upgrade`.
    Earlier taskmasters ignore it, so it can be set first.
+3. If tasks also use one of these hosts over FTP with its entry, list it in
+   `TESK_FTP_HOSTS`, too, with the port if it isn't 21 (see [the next
+   section](#no-default-entry-of-netrc-over-ftp)); otherwise, its FTP logins
+   become anonymous.
 
 Without it, such transfers get no credentials, so most servers refuse them
 (for example with status 401). For a host with an entry of its own, the
