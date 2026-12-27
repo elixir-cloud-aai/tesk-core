@@ -71,7 +71,7 @@ jobs:
     permissions: {}
     steps:
       - name: Check PR title
-        uses: elixir-cloud-aai/.github/actions/pr-title@31f22fccc1f3c597ed7c1d1f75b2f85522155348 # v1.1.0
+        uses: elixir-cloud-aai/.github/actions/pr-title@bf3840c9c072aaf37d6cafe199aaa1994087d1ef # v1.2.0
 
   # The hooks of `.pre-commit-config.yaml` (ruff, mypy, actionlint, gitleaks
   # and file checks), the lock file, the citation metadata (`CITATION.cff`)
@@ -101,11 +101,11 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.13"
+          python-version: "3.14"
       # uv, at the version locked in `uv.lock` (a dev dependency); the action
       # checks its checksum
       - name: Set up uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version-file: uv.lock
       # The images install the locked requirements (`containers/`), so the
@@ -136,8 +136,9 @@ jobs:
         run: pipx run --spec cffconvert==2.0.0 cffconvert --validate -i CITATION.cff
 
   # The tests of `tests/`, on every Python version that the package supports
-  # (`requires-python` in `pyproject.toml`), with the versions of `uv.lock`,
-  # and coverage to Codecov from the newest one
+  # (`requires-python` in `pyproject.toml`), which must include that of the
+  # images (checked in `e2e`), with the versions of `uv.lock`, and coverage to
+  # Codecov from the newest one
   test:
     name: Test (Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest
@@ -145,7 +146,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.10", "3.11", "3.12", "3.13"]
+        python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -157,7 +158,7 @@ jobs:
           python-version: ${{ matrix.python-version }}
       # As in `lint`
       - name: Set up uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version-file: uv.lock
       - name: Install dependencies
@@ -173,7 +174,7 @@ jobs:
       # pull requests from forks and Dependabot get no access to the Codecov
       # token
       - name: Submit report to Codecov
-        if: ${{ matrix.python-version == '3.13' }}
+        if: ${{ matrix.python-version == '3.14' }}
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -209,10 +210,10 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.13"
+          python-version: "3.14"
       # As in `lint`
       - name: Set up uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version-file: uv.lock
       - name: Install dependencies
@@ -234,6 +235,21 @@ jobs:
             --tag "${FILER_IMAGE}" .
           kind load docker-image "${TASKMASTER_IMAGE}" "${FILER_IMAGE}" \
             --name "${CLUSTER}"
+      # The images run the Python of their Alpine base image. Fails if the
+      # matrix of `test` lacks it, e.g. when a new Alpine brings a new Python:
+      # add the version there, and see "Images" in `docs/development.md`
+      - name: Check that image Python is tested
+        run: |
+          tested="$(yq '.jobs.test.strategy.matrix["python-version"][]' .github/workflows/ci.yml)"
+          for image in "${TASKMASTER_IMAGE}" "${FILER_IMAGE}"; do
+            version="$(docker run --rm --entrypoint python3 "${image}" \
+              -c 'import sys; print("{}.{}".format(*sys.version_info))')"
+            if ! grep --quiet --fixed-strings --line-regexp "${version}" <<< "${tested}"; then
+              echo "::error::${image} runs Python ${version}, which the matrix of job 'test' lacks"
+              exit 1
+            fi
+            echo "${image} runs Python ${version}, which is tested"
+          done
       - name: Apply manifests
         run: |
           kubectl apply -f tests/e2e/manifests/
@@ -268,10 +284,10 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.13"
+          python-version: "3.14"
       # As in `lint`
       - name: Set up uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version-file: uv.lock
       # The `docs` extra, at the versions of `uv.lock`
@@ -418,7 +434,7 @@ jobs:
           fi
           echo "image=${IMAGE_NAME}@${digest}" >> "$GITHUB_OUTPUT"
       - name: Scan image
-        uses: elixir-cloud-aai/.github/actions/scan-image@31f22fccc1f3c597ed7c1d1f75b2f85522155348 # v1.1.0
+        uses: elixir-cloud-aai/.github/actions/scan-image@bf3840c9c072aaf37d6cafe199aaa1994087d1ef # v1.2.0
         with:
           image: ${{ steps.image.outputs.image }}
           category: image-${{ matrix.image }}
@@ -509,7 +525,7 @@ jobs:
           create-storage-record: false
       - name: Install cosign
         if: steps.head.outputs.current == 'true'
-        uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       # The signature covers the digest, and so every tag of it
       - name: Sign image
         if: steps.head.outputs.current == 'true'
@@ -562,7 +578,7 @@ jobs:
     permissions: {}
     steps:
       - name: Check results of all jobs
-        uses: elixir-cloud-aai/.github/actions/gate@31f22fccc1f3c597ed7c1d1f75b2f85522155348 # v1.1.0
+        uses: elixir-cloud-aai/.github/actions/gate@bf3840c9c072aaf37d6cafe199aaa1994087d1ef # v1.2.0
         with:
           needs: ${{ toJSON(needs) }}
           # `title` is skipped on purpose on pushes and for Dependabot, `push`

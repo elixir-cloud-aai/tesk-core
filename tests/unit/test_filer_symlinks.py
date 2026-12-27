@@ -119,7 +119,7 @@ class TestHTTP:
         self, tree: Path, name: str, ftype: Type, caplog: pytest.LogCaptureFixture
     ) -> None:
         """Test that a linked output fails without a request."""
-        with patch("tesk_core.filer.requests.put") as put:
+        with patch("tesk_core.filer.requests.Session.put") as put:
             transfer = HTTPTransput(str(tree / name), "https://example.org/out", ftype)
             assert transfer.upload() == 1
         put.assert_not_called()
@@ -129,7 +129,7 @@ class TestHTTP:
         """Test that the upload doesn't follow a link that the check missed."""
         with (
             patch("tesk_core.transput.output_has_symlink", return_value=False),
-            patch("tesk_core.filer.requests.put") as put,
+            patch("tesk_core.filer.requests.Session.put") as put,
         ):
             transfer = HTTPTransput(
                 str(tree / "file_link"), "https://example.org/out", Type.File
@@ -141,15 +141,15 @@ class TestHTTP:
         """Test that a link to a file of the filer's process isn't sent."""
         link = Path(os.path.realpath(tmp_path)) / "environ"
         link.symlink_to("/proc/self/environ")
-        with patch("tesk_core.filer.requests.put") as put:
+        with patch("tesk_core.filer.requests.Session.put") as put:
             transfer = HTTPTransput(str(link), "https://example.org/out", Type.File)
             assert transfer.upload() == 1
         put.assert_not_called()
 
     def test_regular_outputs_sent(self, tree: Path) -> None:
         """Test that outputs without links are still uploaded."""
-        with patch("tesk_core.filer.requests.put") as put:
-            put.return_value = MagicMock(status_code=200)
+        with patch("tesk_core.filer.requests.Session.put") as put:
+            put.return_value = MagicMock(status_code=200, is_redirect=False)
             file = HTTPTransput(
                 str(tree / "regular.txt"), "https://example.org/f", Type.File
             )

@@ -1,4 +1,4 @@
-"""Tests of the filer pod's hardening and of how it gets the FTP credentials."""
+"""Tests of the filer pod's hardening and of how it gets FTP and S3 credentials."""
 
 import decimal
 import logging
@@ -21,6 +21,7 @@ SETTINGS = (
     "FILER_RESOURCES",
     "TESK_FTP_SECRET_NAME",
     "TESK_FTP_HOSTS",
+    "TESK_S3_SECRET_NAME",
 )
 
 
@@ -505,3 +506,78 @@ def test_check_resources_refuses_out_of_range(
 def test_check_resources_accepts_resource_names(resource: str) -> None:
     """Test that the resources that a container can have are accepted."""
     filer_class._check_resources({"limits": {resource: "1"}})
+
+
+def s3_volumes(filer: Filer) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Get the S3 volumes and volume mounts of the filer.
+
+    Args:
+        filer: The filer job.
+
+    Returns:
+        The volumes and the volume mounts named `s3-conf`.
+    """
+    volumes = [v for v in filer.getVolumes() if v["name"] == "s3-conf"]
+    mounts = [m for m in filer.getVolumeMounts() if m["name"] == "s3-conf"]
+    return volumes, mounts
+
+
+@pytest.mark.parametrize("secret", [None, "", "  "])
+def test_s3_secret_not_named(
+    monkeypatch: pytest.MonkeyPatch, secret: str | None
+) -> None:
+    """Test that the filer mounts no S3 secret unless one is named (#185).
+
+    Without `TESK_S3_SECRET_NAME`, a secret `aws-secret` that exists in the
+    namespace for another reason must not reach every task's filer.
+    """
+    if secret is not None:
+        monkeypatch.setenv("TESK_S3_SECRET_NAME", secret)
+    filer = Filer("name", {"a": 1})
+
+    assert s3_volumes(filer) == ([], [])
+    assert "aws-secret" not in str(filer.spec)
+
+
+@pytest.mark.parametrize(
+    ("secret", "name"), [("aws-secret", "aws-secret"), (" tesk-s3 ", "tesk-s3")]
+)
+def test_s3_secret_named(
+    monkeypatch: pytest.MonkeyPatch, secret: str, name: str
+) -> None:
+    """Test that the filer mounts the S3 secret named in the environment."""
+    monkeypatch.setenv("TESK_S3_SECRET_NAME", secret)
+    filer = Filer("name", {"a": 1})
+
+    assert s3_volumes(filer) == (
+        [
+            {
+                "name": "s3-conf",
+                "secret": {
+                    "secretName": name,
+                    "items": [
+                        {"key": "credentials", "path": "credentials"},
+                        {"key": "config", "path": "config"},
+                    ],
+                    "optional": True,
+                },
+            }
+        ],
+        [{"name": "s3-conf", "mountPath": "/aws", "readOnly": True}],
+    )
+
+
+@pytest.mark.parametrize("secret", [None, "tesk-s3"])
+def test_s3_environment(monkeypatch: pytest.MonkeyPatch, secret: str | None) -> None:
+    """Test that the AWS variables are set with and without an S3 secret.
+
+    Without the secret, they point at files that don't exist, as before
+    with an absent `aws-secret`, so that the filer reads no other AWS files.
+    """
+    if secret is not None:
+        monkeypatch.setenv("TESK_S3_SECRET_NAME", secret)
+    filer = Filer("name", {"a": 1})
+
+    variables = {e["name"]: e.get("value") for e in filer.getEnv()}
+    assert variables["AWS_CONFIG_FILE"] == "/aws/config"
+    assert variables["AWS_SHARED_CREDENTIALS_FILE"] == "/aws/credentials"

@@ -1,7 +1,6 @@
 """Tests for the timeout of the filer's HTTP requests and its log messages."""
 
 import argparse
-import base64
 from collections.abc import Iterator
 import json
 import logging
@@ -24,7 +23,6 @@ from tesk_core.filer import (
     Type,
     http_timeout,
     log_invalid_http_timeout,
-    netrc_secrets,
 )
 from tesk_core.filer_class import Filer
 from tesk_core.pvc import PVC
@@ -111,10 +109,12 @@ def test_download_passes_timeout(mocker: MockerFixture, tmp_path: Path) -> None:
         mocker: The mocker fixture.
         tmp_path: The temporary directory of the test.
     """
-    get = mocker.patch("requests.get", return_value=_response(200))
+    get = mocker.patch("requests.Session.get", return_value=_response(200))
     with mock.patch.dict(os.environ, {HTTP_TIMEOUT_ENV: "7"}):
         assert HTTPTransput(str(tmp_path / "a"), URL, Type.File).download_file() == 0
-    get.assert_called_once_with(URL, timeout=7.0, stream=True)
+    get.assert_called_once_with(
+        URL, auth=mock.ANY, allow_redirects=False, timeout=7.0, stream=True
+    )
 
 
 def test_upload_passes_timeout(mocker: MockerFixture, tmp_path: Path) -> None:
@@ -126,10 +126,12 @@ def test_upload_passes_timeout(mocker: MockerFixture, tmp_path: Path) -> None:
     """
     path = tmp_path / "a"
     path.write_bytes(b"x")
-    put = mocker.patch("requests.put", return_value=_response(200))
+    put = mocker.patch("requests.Session.put", return_value=_response(200))
     with mock.patch.dict(os.environ, {HTTP_TIMEOUT_ENV: "7"}):
         assert HTTPTransput(str(path), URL, Type.File).upload_file() == 0
-    put.assert_called_once_with(URL, data=mock.ANY, timeout=7.0)
+    put.assert_called_once_with(
+        URL, auth=mock.ANY, allow_redirects=False, timeout=7.0, data=mock.ANY
+    )
 
 
 @pytest.mark.parametrize("method", ["get", "put"])
@@ -149,7 +151,7 @@ def test_timeout_fails_transfer(
     """
     path = tmp_path / "a"
     path.write_bytes(b"x")
-    mocker.patch(f"requests.{method}", side_effect=requests.ReadTimeout(URL))
+    mocker.patch(f"requests.Session.{method}", side_effect=requests.ReadTimeout(URL))
     transfer = HTTPTransput(str(path), URL, Type.File)
     result = transfer.download_file() if method == "get" else transfer.upload_file()
     assert result == 1
@@ -179,7 +181,9 @@ def test_error_body_redacted(
         f"<SignatureProvided>{SIGNATURE}</SignatureProvided>"
         f"<Resource>{URL}</Resource></Error>"
     )
-    mocker.patch(f"requests.{method}", return_value=_response(403, body.encode()))
+    mocker.patch(
+        f"requests.Session.{method}", return_value=_response(403, body.encode())
+    )
     transfer = HTTPTransput(str(path), URL, Type.File)
     result = transfer.download_file() if method == "get" else transfer.upload_file()
     assert result == 1
@@ -199,7 +203,7 @@ def test_error_body_truncated(
         caplog: The log capture fixture.
     """
     body = "x" * (BODY_LOG_LIMIT + 500)
-    mocker.patch("requests.get", return_value=_response(500, body.encode()))
+    mocker.patch("requests.Session.get", return_value=_response(500, body.encode()))
     HTTPTransput(str(tmp_path / "a"), URL, Type.File).download_file()
     assert "x" * (BODY_LOG_LIMIT + 1) not in caplog.text
     assert "500 more characters" in caplog.text
@@ -215,7 +219,7 @@ def test_empty_error_body_not_logged(
         tmp_path: The temporary directory of the test.
         caplog: The log capture fixture.
     """
-    mocker.patch("requests.get", return_value=_response(500))
+    mocker.patch("requests.Session.get", return_value=_response(500))
     HTTPTransput(str(tmp_path / "a"), URL, Type.File).download_file()
     assert "Got status code: 500" in caplog.text
     assert "Response body" not in caplog.text
@@ -398,50 +402,6 @@ def test_filer_passes_empty_timeout() -> None:
     """Test that an empty timeout is passed as is; the filer ignores it."""
     variables = {var["name"]: var["value"] for var in Filer("n", {}).getEnv()}
     assert variables[HTTP_TIMEOUT_ENV] == ""
-
-
-def test_error_body_redacts_redirect_and_netrc(
-    mocker: MockerFixture,
-    tmp_path: Path,
-    caplog: pytest.LogCaptureFixture,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Test that error bodies hide secrets of redirects and from `.netrc`.
-
-    Args:
-        mocker: The mocker fixture.
-        tmp_path: The temporary directory of the test.
-        caplog: The log capture fixture.
-        monkeypatch: The fixture that sets the environment.
-    """
-    netrc_path = tmp_path / ".netrc"
-    netrc_path.write_text("machine example.org login netuser password netpass1\n")
-    netrc_path.chmod(0o600)
-    monkeypatch.setenv("NETRC", str(netrc_path))
-    basic = base64.b64encode(b"netuser:netpass1").decode()
-    body = f"token REDIRECTTOKEN user netuser pass netpass1 auth Basic {basic}"
-    redirect = _response(302)
-    redirect.url = "https://other.example.org/x?t=REDIRECTTOKEN"
-    resp = _response(403, body.encode())
-    resp.url = "https://example.org/x"
-    resp.history = [redirect]
-    mocker.patch("requests.get", return_value=resp)
-    HTTPTransput(
-        str(tmp_path / "a"), "https://example.org/x", Type.File
-    ).download_file()
-    assert "Response body" in caplog.text
-    for secret in ("REDIRECTTOKEN", "netuser", "netpass1", basic):
-        assert secret not in caplog.text
-
-
-def test_netrc_secrets_error(mocker: MockerFixture) -> None:
-    """Test that errors reading `.netrc` don't fail the transfer's logging.
-
-    Args:
-        mocker: The mocker fixture.
-    """
-    mocker.patch("requests.utils.get_netrc_auth", side_effect=OSError)
-    assert netrc_secrets("https://example.org/") == []
 
 
 def test_body_for_log_bad_url() -> None:
