@@ -260,6 +260,9 @@ def test_output_file_url(
         ("ftp://user:pw@h:21/a", "ftp://h:21/a"),
         ("ftp://h/a?b", "ftp://h/a?b"),
         ("s3://user:pw@b/a?t=1", "s3://b/a?t=1"),
+        ("s3://user:pw@b/a?", "s3://b/a?"),
+        ("ftp://user:p@w@h/a#", "ftp://h/a#"),
+        ("ftp://us\ter:pw@h/a@b", "ftp://h/a@b"),
         # As given, also where parsing and joining the URL would change it
         ("s3://b/a?t=1", "s3://b/a?t=1"),
         ("s3://b/a?", "s3://b/a?"),

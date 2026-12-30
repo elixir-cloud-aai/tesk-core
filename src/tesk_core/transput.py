@@ -46,9 +46,13 @@ def url_for_output_log(url: str) -> str:
     parts = urlsplit(url)
     if parts.scheme in {"http", "https"}:
         return url_for_log(urldefrag(url).url)
-    user_info, _, netloc = parts.netloc.rpartition("@")
-    # As given without user info: `urlunsplit` drops, e.g., a final `?`
-    return urlunsplit(parts._replace(netloc=netloc)) if user_info else url
+    user_info = parts.netloc.rpartition("@")[0]
+    if not user_info:
+        return url
+    # Cut out of the text, as `urlunsplit` drops, e.g., a final `?`; without
+    # the tabs and line breaks that `urlsplit` ignores, which could hide it
+    text = re.sub(r"[\t\r\n]", "", url)
+    return text.replace(f"//{user_info}@", "//", 1)
 
 
 # URLs in free text: a scheme, `://`, and anything up to whitespace, quotes
