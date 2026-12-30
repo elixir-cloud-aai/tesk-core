@@ -112,6 +112,19 @@ for FTP and for URLs without a scheme, which are taken as `file:`), or,
 for S3 and FTP, isn't valid UTF-8 or has a name below a matched directory
 that the directory output would refuse.
 
+The URL of an S3, FTP or `file:` output can't have `#` or `?` itself, either:
+`s3://bucket/a#1` and `s3://bucket/a#2` would both be the key `a`, and so
+would each file of a directory output. The filer fails such an output, with
+an error that names the character, before anything of it is uploaded. For FTP
+`FILE` outputs and for `FILE` and `DIRECTORY` outputs whose URL has no
+scheme, `;` in the last segment counts, too, unless it starts the transfer
+type of an FTP URL (e.g. `;type=i`). Escaping doesn't help, as the filer
+doesn't unescape the path: `s3://bucket/a%231` is the key `a%231`. HTTP(S)
+URLs aren't checked: they can have a query, and `#` in a name can be escaped
+there. Nor is what follows a `*` in the last segment of the URL of a `file:`
+output without `path_prefix`, as its files are copied into the URL's
+directory (`file:///shared/out/*.tx?`).
+
 ## Output file logs
 
 Once all outputs are uploaded, the outputs filer prints the uploaded files

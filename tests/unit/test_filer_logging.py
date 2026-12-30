@@ -122,6 +122,8 @@ def test_ftp_logs_no_query(
     with FTPTransput(str(tmp_path / "a"), url, Type.File, conn) as transput:
         transput.download()
     mocker.patch("tesk_core.filer.ftp_make_dirs", return_value=1)
+    # Outputs with a query are refused, so the URL of this one has a password
+    url = f"ftp://user:{QUERY}@example.org/dir"
     with FTPTransput(str(tmp_path / "a"), url, Type.File, conn) as transput:
         transput.upload()
 
@@ -150,11 +152,13 @@ def test_ftp_dir_logs_no_query(
     (tmp_path / "up").mkdir()
     (tmp_path / "up" / "other").touch()
     mocker.patch("os.path.isfile", return_value=False)
+    # As above, a password instead of a query
+    url = f"ftp://user:{QUERY}@example.org/dir"
     with FTPTransput(str(tmp_path / "up"), url, Type.Directory, conn) as transput:
         assert transput.upload() == 1
 
     assert "Processing ftp dir: ftp://example.org/dir " in caplog.text
-    assert 'neither file nor directory: "ftp://example.org/dir"' in caplog.text
+    assert 'neither file nor directory: "ftp://example.org/dir/other"' in caplog.text
     assert QUERY not in caplog.text
 
 

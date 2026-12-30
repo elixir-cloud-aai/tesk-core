@@ -301,6 +301,37 @@ def output_has_unsafe_entry(path: str, chars: str) -> bool:
     return True
 
 
+def output_has_unsafe_url(path: str, url: str) -> bool:
+    """Check an output's URL for characters that end its path; log them.
+
+    The transfers take the path through `urlparse`, which ends it at `#` and
+    `?`, and the last segment of FTP URLs, and of URLs without a scheme, at
+    `;` (parameters). The output would land at another path: `s3://b/a#1`
+    and `s3://b/a#2` would both be the key `a`. Tabs and line breaks, which
+    it drops, are no part of a URL, so they don't count here.
+
+    Args:
+        path: The path of the output.
+        url: The URL of the output (see `Transput.url_to_check`).
+
+    Returns:
+        Whether the URL has such a character (and that was logged).
+    """
+    found = [char for char in "#?" if char in url]
+    if urlsplit(url).path != urlparse(url).path:
+        found.append(";")
+    if not found:
+        return False
+    # Without the URL, which may hold credentials
+    logging.error(
+        "Output %s can't be uploaded: its URL has %s, and the upload would take "
+        "the URL's path only up to there. Use a URL without such characters",
+        path,
+        " and ".join(map(repr, found)),
+    )
+    return True
+
+
 def open_for_upload(path: str) -> BinaryIO:
     """Open a file for reading, refusing a symbolic link.
 
@@ -341,7 +372,8 @@ class Transput:
         url_unsafe_chars: Characters that a name appended to an output's
             URL as it is can't have (see `URL_UNSAFE_CHARS`): the paths of
             the matches of outputs with wildcards are checked for them.
-            None for protocols that escape the names.
+            None for protocols that escape the names, whose outputs' own
+            URLs aren't checked, either (see `output_has_unsafe_url`).
         entry_unsafe_chars: Characters that the names of entries below a
             directory output can't have, for protocols whose directory
             uploads append each entry's name to the directory's URL as it
@@ -386,6 +418,15 @@ class Transput:
         except Exception as er:
             logging.error(er)
 
+    def url_to_check(self) -> str:
+        """Give the URL of an output for the check of its characters.
+
+        Returns:
+            The URL, for `output_has_unsafe_url`. Protocols leave out what
+            the upload doesn't need to find the output's place.
+        """
+        return self.url
+
     def upload(self, check_links: bool = True) -> int:
         """Upload the file or directory.
 
@@ -393,12 +434,13 @@ class Transput:
         directory, is a symbolic link: links would be resolved in the
         filer's file system, not in the executor's. Nor are directories
         with an entry whose name has one of `entry_unsafe_chars`, which its
-        URL would lose (see `output_has_unsafe_entry`).
+        URL would lose (see `output_has_unsafe_entry`), or outputs whose own
+        URL has a character that ends its path (see `output_has_unsafe_url`).
 
         Args:
-            check_links: Whether to check for links and names; the entries
-                of a directory skip it, as the check of the directory covers
-                them, and so do the matches of outputs with wildcards,
+            check_links: Whether to check for links, names and the URL; the
+                entries of a directory skip it, as the check of the directory
+                covers them, and so do the matches of outputs with wildcards,
                 checked before any of them is uploaded.
 
         Returns:
@@ -410,6 +452,12 @@ class Transput:
             self.ftype,
             url_for_log(self.url),
         )
+        if (
+            check_links
+            and self.url_unsafe_chars
+            and output_has_unsafe_url(self.path, self.url_to_check())
+        ):
+            return 1
         if check_links and output_has_symlink(
             self.path, recursive=self.ftype == Type.Directory
         ):

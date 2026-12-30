@@ -46,6 +46,7 @@ from tesk_core.transput import (
     open_for_upload,
     output_has_symlink,
     output_has_unsafe_entry,
+    output_has_unsafe_url,
     unsafe_name,
     url_for_log,
     within,
@@ -734,6 +735,24 @@ class FileTransput(Transput):
         """
         return self.transfer(copyDir, self.urlContainerPath, self.path)
 
+    def url_to_check(self) -> str:
+        """Give the URL, or its directory if that is where the files go.
+
+        `copyFile` copies into the directory of a URL with a `*`, e.g.,
+        `file:///shared/out/*.tx?` (outputs with wildcards as in TES 1.0). The
+        matches of `??.txt` go there, too, as `urlparse` ends the path of
+        `file:///shared/out/??.txt` after the slash.
+
+        Returns:
+            The URL to check (see `Transput.url_to_check`).
+        """
+        into_directory = "*" in self.url_path or (
+            hasWildcards(self.path) and self.url_path.endswith("/")
+        )
+        if self.ftype == Type.File and into_directory:
+            return url_join(os.path.dirname(self.url), "")
+        return self.url
+
     def upload_file(self) -> int:
         """Copy the files that match the path to the shared volume.
 
@@ -811,6 +830,19 @@ class FTPTransput(Transput):
             self.ftp_connection.connect(host, port or 0)
             ftp_login(self.ftp_connection, self.netloc, self.netrc_file)
         return self
+
+    def url_to_check(self) -> str:
+        """Give the URL without a transfer type, or as the entries take it.
+
+        Returns:
+            The URL to check (see `Transput.url_to_check`): of a file, without
+            the transfer type at its end (RFC 1738), e.g., `;type=i`; of a
+            directory, with the slash that the names of its entries follow,
+            before which a `;` is kept.
+        """
+        if self.ftype == Type.Directory:
+            return url_join(self.url, "")
+        return re.sub(r";type=[adi]$", "", self.url, flags=re.IGNORECASE)
 
     def upload_dir(self) -> int:
         """Upload the directory and everything below it, recursively.
@@ -1528,9 +1560,10 @@ def upload_matches(filedata: dict[str, Any]) -> int:
         filedata: The output, with `path_prefix`.
 
     Returns:
-        0 on success, 1 if a match is not below `path_prefix`, is or
-        contains a symbolic link, can't be named in the URL's scheme, or
-        its upload failed; nothing is uploaded unless an upload failed.
+        0 on success, 1 if the output's URL has a character that ends its
+        path, or if a match is not below `path_prefix`, is or contains a
+        symbolic link, can't be named in the URL's scheme, or its upload
+        failed; nothing is uploaded unless an upload failed.
     """
     pattern = filerPath(filedata["path"])
     prefix = filerPath(filedata["path_prefix"])
@@ -1578,11 +1611,17 @@ def checked_matches(
             `entry_unsafe_chars` the names below matched directories can't.
 
     Returns:
-        Each match with its path below `prefix`; `None` (logged) if a match
-        is not below `prefix`, is or contains a symbolic link, has a name
-        that a URL of the scheme can't carry, or is a directory with an
-        entry whose name the transfer can't upload.
+        Each match with its path below `prefix`; `None` (logged) if the
+        output's URL has a character that ends its path, or if a match is
+        not below `prefix`, is or contains a symbolic link, has a name that a
+        URL of the scheme can't carry, or is a directory with an entry whose
+        name the transfer can't upload.
     """
+    # The matches follow the URL and a slash, before which a `;` is kept
+    if trans.url_unsafe_chars and output_has_unsafe_url(
+        filedata["path"], url_join(filedata["url"], "")
+    ):
+        return None
     chars = trans.url_unsafe_chars
     if not urlparse(filedata["url"]).scheme:
         # `urlparse` also ends the last segment of URLs without scheme

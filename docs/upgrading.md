@@ -189,6 +189,22 @@ else
 fi
 ```
 
+### Output URLs with `#` or `?`
+
+The filer fails S3, FTP and `file:` outputs (also those without a scheme)
+whose URL has `#` or `?`, before anything of them is uploaded, and the task
+fails ([#192](https://github.com/elixir-cloud-aai/tesk-core/issues/192); see
+[Names in outputs](filer.md#names-in-outputs), also for an exception). Before,
+the URL's path ended at that character: `s3://bucket/what?.txt` landed at the
+key `what`, where it could overwrite another output, and the task succeeded.
+For FTP `FILE` outputs and URLs without a scheme, the same goes for `;` in the
+last segment, unless it starts the transfer type of an FTP URL (e.g.
+`;type=i`).
+
+Give such outputs other URLs. A query had no effect on `FILE` outputs, so
+leave it out: `s3://bucket/a.txt` instead of `s3://bucket/a.txt?region=x`.
+HTTP(S) outputs are taken as before.
+
 ## 0.13.0
 
 ### Tasks whose pods can't be created end
