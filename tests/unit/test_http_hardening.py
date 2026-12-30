@@ -6,6 +6,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import time
 from typing import Any
 from unittest import mock
 
@@ -232,6 +233,7 @@ def test_empty_error_body_not_logged(
         ("ftp://u:pw@h.example.org/d", "ftp://h.example.org/d"),
         ('"s3://b/k?v=2"', '"s3://b/k"'),
         ("http://[bad/x?y", "<URL>"),
+        ("1https://u:pw@h/a?t=1", "1https://h/a"),
         ("no url here", "no url here"),
     ],
 )
@@ -243,6 +245,22 @@ def test_redact_urls(text: str, expected: str) -> None:
         expected: The text with the URLs redacted.
     """
     assert redact_urls(text) == expected
+
+
+@pytest.mark.parametrize("unit", ["acgt", "a1"])
+def test_redact_urls_long_word(unit: str) -> None:
+    """Test that long words don't slow down the search for URLs.
+
+    A search that starts again at each letter takes more than 10 s here.
+
+    Args:
+        unit: What the word repeats.
+    """
+    word = unit * (200_000 // len(unit))
+    start = time.process_time()
+    assert redact_urls(word) == word
+    assert time.process_time() - start < 5
+    assert redact_urls(f"{word}https://u:pw@h/a?t=1") == f"{word}https://h/a"
 
 
 def test_body_for_log_secrets_of_request() -> None:
