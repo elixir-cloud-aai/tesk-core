@@ -138,8 +138,10 @@ forever if that isn't set; only a PVC that alone is larger than the quota
 allows still ends the task at once (see
 [When a storage quota is full](taskmaster.md#when-a-storage-quota-is-full)).
 If you set `TESK_MAX_QUEUE_SECONDS`, check that it leaves enough time for
-storage, too: finished tasks free theirs only after `TASK_TTL_SECONDS`. This
-needs no new permission.
+storage, too: finished tasks free theirs only after `TASK_TTL_SECONDS`. If
+the namespace also has a quota on pods, CPU or memory, set it: the pods of
+waiting tasks count against that quota, and can keep running tasks from
+getting theirs. This needs no new permission.
 
 ### PVCs go with their task
 

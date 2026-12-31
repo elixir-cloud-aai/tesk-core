@@ -100,7 +100,7 @@ taskmaster's job (`KEEP_FAILED_PVC`), an executor whose error is ignored, a
 cancelled task, a task that can't be scheduled
 (`TESK_MAX_QUEUE_SECONDS`), and a task in a namespace that requires
 resource limits (`tesk-e2e-quota`, from `tests/e2e/manifests/quota/`: a
-`ResourceQuota` on `limits.cpu`, and a `LimitRange` with a default memory
+`ResourceQuota` on `limits.cpu` and `requests.storage`, and a `LimitRange` with a default memory
 limit below the executor's request), and, in that namespace, a task whose
 executor's pod Kubernetes refuses to create (above the `LimitRange`'s
 maximum), and tasks whose PVC a full storage quota (`requests.storage`)

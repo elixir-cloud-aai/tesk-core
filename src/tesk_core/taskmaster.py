@@ -29,6 +29,7 @@ from tesk_core.job import (
     JOB_FAILED_CONDITIONS,
     Job,
     delete_job_quietly,
+    error_reason,
 )
 from tesk_core.path import hasWildcards, taskPath, wildcardRoot
 from tesk_core.pvc import PVC
@@ -414,6 +415,10 @@ def init_pvc(data: dict[str, Any], filer: Filer) -> PVC:
     filer.add_volume_mount(pvc)
 
     status = pvc.create_within_quota(poll_interval, check_cancelled, max_queue)
+    if status != "Created":
+        # Also with `KEEP_FAILED_PVC`: it has no files, if it exists at all
+        # (after a request without an answer)
+        delete_created_pvc(keep_failed=False)
     if status == "Cancelled":
         cancel_task(data, "Cancelled while waiting for storage")
     if status != "Created":
@@ -899,7 +904,8 @@ def delete_created_pvc(*, keep_failed: bool = True) -> None:
 
     Args:
         keep_failed: Whether `keep_failed_pvc` can keep the claim: true when
-            the taskmaster stops early, false when the task completed.
+            the taskmaster stops early, false when the task completed or
+            never got its claim.
     """
     global created_pvc  # noqa: PLW0603 -- module state, see `clean_on_interrupt`
     pvc = created_pvc
@@ -1093,18 +1099,6 @@ def record_output_logs(job_name: str, outputs: list[dict[str, Any]]) -> None:
             job_name,
             error_reason(ex),
         )
-
-
-def error_reason(ex: Exception) -> str:
-    """Describe an error of the Kubernetes API, without its response body.
-
-    Args:
-        ex: The error.
-
-    Returns:
-        The status and reason of an API error, or the error's text.
-    """
-    return f"{ex.status} {ex.reason}" if isinstance(ex, ApiException) else str(ex)
 
 
 def is_job_cancelled(job_name: str) -> bool:

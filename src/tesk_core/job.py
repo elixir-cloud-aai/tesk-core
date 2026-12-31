@@ -37,15 +37,17 @@ MAX_MESSAGE_LENGTH = 2000
 # a `LimitRange`), or forbidden (e.g. by a `LimitRange`'s maximum, a quota
 # that requires limits, or Pod Security admission)
 REFUSED_MARKERS = (" is invalid: ", " is forbidden: ")
-# Parts of such messages of refusals that can resolve by waiting: a quota
-# that other tasks use up, a service account or webhook that isn't there
-# yet, or a namespace that is being deleted
+# Parts of the message with which a quota refuses a pod or claim for now: other
+# tasks use it up, or its usage isn't known yet
+QUOTA_MARKERS = ("exceeded quota", "status unknown for quota")
+# Parts of such messages of refusals that can resolve by waiting: a quota, a
+# service account or webhook that isn't there yet, or a namespace that is
+# being deleted
 TEMPORARY_MARKERS = (
-    "exceeded quota",
+    *QUOTA_MARKERS,
     "error looking up service account",
     "failed calling webhook",
     "because it is being terminated",
-    "status unknown for quota",
 )
 # A quota's usage in its refusal, left out of the log
 QUOTA_USAGE_PATTERN = re.compile(r"used: \S+?(?=, limited: )")
@@ -195,6 +197,33 @@ def _event_time(event: Any) -> datetime:
     if isinstance(created, datetime):
         return created
     return datetime.min.replace(tzinfo=timezone.utc)
+
+
+def error_reason(ex: Exception) -> str:
+    """Describe an error of the Kubernetes API, without its response body.
+
+    Args:
+        ex: The error.
+
+    Returns:
+        The status and reason of an API error, or the error's text.
+    """
+    return f"{ex.status} {ex.reason}" if isinstance(ex, ApiException) else str(ex)
+
+
+def is_transient(ex: ApiException | HTTPError) -> bool:
+    """Tell whether an error of the Kubernetes API can pass by itself.
+
+    Args:
+        ex: The error.
+
+    Returns:
+        Whether the API didn't answer (no status), had too many requests
+        (429), or failed itself (500 and above).
+    """
+    if not isinstance(ex, ApiException):
+        return True
+    return not ex.status or ex.status == 429 or ex.status >= 500
 
 
 def shorten_message(message: str) -> str:

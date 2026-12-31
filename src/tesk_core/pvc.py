@@ -9,28 +9,28 @@ from typing import Any
 
 from kubernetes import client
 from kubernetes.client.rest import ApiException
+from urllib3.exceptions import HTTPError
 
 from tesk_core.job import (
     MAX_CREATE_CHECK_INTERVAL,
     POD_CHECK_INTERVAL,
+    QUOTA_MARKERS,
     beyond_quota,
+    error_reason,
+    is_transient,
     shorten_message,
 )
 from tesk_core.Util import pprint
 
-# Parts of the message with which Kubernetes refuses a claim because of a
-# quota, for a reason that can resolve by waiting: other claims use the quota
-# up, its usage isn't known yet, or it changed while Kubernetes counted the
-# claim
-QUOTA_MARKERS = (
-    "exceeded quota",
-    "status unknown for quota",
-    "cannot be fulfilled on resourcequotas",
-)
+# Part of the message with which Kubernetes refuses a claim because the quota
+# changed while it counted the claim: no sign that the quota is full
+CONFLICT_MARKER = "cannot be fulfilled on resourcequotas"
+# Seconds after which a claim is tried again after such a conflict
+CONFLICT_RETRY_INTERVAL = 5
 
 
 class QuotaRefusedError(ApiException):
-    """A quota refuses the claim (`QUOTA_MARKERS`).
+    """A quota refuses the claim (`QUOTA_MARKERS`, `CONFLICT_MARKER`).
 
     Attributes:
         message: Kubernetes' message.
@@ -57,7 +57,7 @@ def quota_refusal(ex: ApiException) -> str | None:
     Returns:
         The message in the error's response body, if the API refused the
         request (status 403 or 409) and the message has one of
-        `QUOTA_MARKERS`; otherwise `None`.
+        `QUOTA_MARKERS` or `CONFLICT_MARKER`; otherwise `None`.
     """
     if ex.status not in (403, 409):
         return None
@@ -66,7 +66,8 @@ def quota_refusal(ex: ApiException) -> str | None:
     except ValueError:
         return None
     message = body.get("message") if isinstance(body, dict) else None
-    if isinstance(message, str) and any(marker in message for marker in QUOTA_MARKERS):
+    markers = (*QUOTA_MARKERS, CONFLICT_MARKER)
+    if isinstance(message, str) and any(marker in message for marker in markers):
         return message
     return None
 
@@ -171,22 +172,25 @@ class PVC:
                 self.namespace, self.spec
             )
         except ApiException as ex:
-            refusal = quota_refusal(ex)
-            if ex.status == 409 or refusal is not None:
-                logging.debug("Reading existing PVC: %s", self.name)
-                try:
-                    return self.cv1.read_namespaced_persistent_volume_claim(
-                        self.name, self.namespace
-                    )
-                except ApiException as read_ex:
-                    if refusal is None or read_ex.status != 404:
-                        raise
-                raise QuotaRefusedError(ex.status, ex.reason, refusal) from ex
+            error = ex
+        # Outside of `except`, so that the traceback of an error raised here
+        # doesn't show the refusal's body, with the quota's usage
+        refusal = quota_refusal(error)
+        if error.status != 409 and refusal is None:
             # Without the response body, which can repeat the request
             logging.debug(
-                "Can't create PVC '%s': %s %s", self.name, ex.status, ex.reason
+                "Can't create PVC '%s': %s %s", self.name, error.status, error.reason
             )
-            raise ApiException(ex.status, ex.reason) from ex
+            raise ApiException(error.status, error.reason)
+        logging.debug("Reading existing PVC: %s", self.name)
+        try:
+            return self.cv1.read_namespaced_persistent_volume_claim(
+                self.name, self.namespace
+            )
+        except ApiException as ex:
+            if refusal is None or ex.status != 404:
+                raise
+        raise QuotaRefusedError(error.status, error.reason, refusal)
 
     def create_within_quota(
         self,
@@ -203,57 +207,80 @@ class PVC:
         (`beyond_quota`) isn't waited for. The log, which the TESK API shows
         in the task's system logs, has Kubernetes' message.
 
+        A conflict on the quota is tried again after
+        `CONFLICT_RETRY_INTERVAL` seconds. Once the task waits, an error that
+        can pass (`is_transient`) doesn't end the wait: it is tried again
+        like a refusal, within the same `max_queue`.
+
         Args:
             poll_interval: Seconds between checks for cancellation.
             check_cancelled: Tells whether the task was cancelled.
             max_queue: Seconds after which to give up; `None` waits forever.
 
         Returns:
-            `Created` (or it exists), `Failed` if the quota refuses the
-            claim for good or for longer than `max_queue`, or `Cancelled`.
+            `Created` (or it exists), `Failed` if the claim is refused for
+            good or not created within `max_queue`, or `Cancelled`. After the
+            last two, the claim can still exist, if a request had no answer.
 
         Raises:
             ApiException: The Kubernetes API returned an error other than a
-                quota's refusal, at any try.
+                quota's refusal, at the first try or one that can't pass.
+            HTTPError: The Kubernetes API didn't answer the first try.
         """
         next_try = time.monotonic()
         deadline = None if max_queue is None else next_try + max_queue
         interval = float(POD_CHECK_INTERVAL)
         waiting = False
+        warned = False
         while True:
             now = time.monotonic()
             if now >= next_try:
+                conflict = False
                 try:
                     self.create()
                     return "Created"
                 except QuotaRefusedError as ex:
-                    message = ex.message
-                if beyond_quota(message):
-                    logging.error(
-                        "PVC '%s' can't be created: %s",
-                        self.name,
-                        shorten_message(message),
+                    message = shorten_message(ex.message)
+                    if beyond_quota(ex.message):
+                        logging.error(
+                            "PVC '%s' can't be created: %s", self.name, message
+                        )
+                        return "Failed"
+                    conflict = CONFLICT_MARKER in ex.message
+                    if conflict:
+                        logging.info(
+                            "PVC '%s' can't be created yet: %s", self.name, message
+                        )
+                    elif not warned:
+                        logging.warning(
+                            "PVC '%s' can't be created yet; waiting for the quota: %s",
+                            self.name,
+                            message,
+                        )
+                        warned = True
+                except (ApiException, HTTPError) as ex:
+                    if not waiting or not is_transient(ex):
+                        raise
+                    message = error_reason(ex)
+                    logging.warning(
+                        "PVC '%s' can't be created yet (%s)", self.name, message
                     )
-                    return "Failed"
+                waiting = True
                 if deadline is not None and now >= deadline:
                     logging.error(
                         "PVC '%s' wasn't created within %s s: %s",
                         self.name,
                         max_queue,
-                        shorten_message(message),
+                        message,
                     )
                     return "Failed"
-                if not waiting:
-                    logging.warning(
-                        "PVC '%s' can't be created yet; waiting for the quota: %s",
-                        self.name,
-                        shorten_message(message),
-                    )
-                    waiting = True
-                next_try = now + interval
+                if conflict:
+                    next_try = now + CONFLICT_RETRY_INTERVAL
+                else:
+                    next_try = now + interval
+                    interval = min(2 * interval, MAX_CREATE_CHECK_INTERVAL)
                 if deadline is not None:
                     next_try = min(next_try, deadline)
-                interval = min(2 * interval, MAX_CREATE_CHECK_INTERVAL)
             time.sleep(poll_interval)
             if check_cancelled():
                 return "Cancelled"

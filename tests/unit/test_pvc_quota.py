@@ -5,11 +5,13 @@ from collections.abc import Callable
 import json
 import logging
 from pathlib import Path
+import traceback
 from typing import Any
 from unittest.mock import MagicMock, patch
 
 from kubernetes.client.rest import ApiException
 import pytest
+from urllib3.exceptions import MaxRetryError, ReadTimeoutError
 
 from tesk_core import pvc as pvc_module
 from tesk_core import taskmaster
@@ -152,8 +154,8 @@ def never() -> bool:
 
 @pytest.mark.parametrize(
     "refusal",
-    [error(QUOTA), error(STATUS_UNKNOWN), error(QUOTA_CONFLICT, 409)],
-    ids=["used up", "status unknown", "conflict"],
+    [error(QUOTA), error(STATUS_UNKNOWN)],
+    ids=["used up", "status unknown"],
 )
 def test_waits_until_quota_has_room(
     refusal: ApiException, pvc: PVC, clock: Clock, caplog: pytest.LogCaptureFixture
@@ -179,6 +181,139 @@ def test_waits_until_quota_has_room(
     assert len(waiting) == 1
     assert "task-1-pvc" in waiting[0]
     assert "used: requests.storage" not in caplog.text
+
+
+def test_conflict_is_tried_again_soon(
+    pvc: PVC, clock: Clock, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Test that a conflict on the quota isn't taken for a full quota.
+
+    It is tried again after a few seconds, without a warning, and doesn't
+    make the waits for a full quota longer.
+
+    Args:
+        pvc: The claim.
+        clock: The clock.
+        caplog: The captured log.
+    """
+    conflict = error(QUOTA_CONFLICT, 409)
+    times = refuse(
+        pvc,
+        clock,
+        conflict,
+        conflict,
+        error(QUOTA),
+        conflict,
+        error(QUOTA),
+        MagicMock(),
+    )
+
+    assert pvc.create_within_quota(1, never) == "Created"
+
+    assert times == [0, 5, 10, 70, 75, 195]
+    assert caplog.text.count("waiting for the quota") == 1
+
+
+def test_conflicts_end_at_max_queue(pvc: PVC, clock: Clock) -> None:
+    """Test that conflicts are tried again within the max queue time only.
+
+    Args:
+        pvc: The claim.
+        clock: The clock.
+    """
+    times = refuse(pvc, clock, error(QUOTA_CONFLICT, 409))
+
+    assert pvc.create_within_quota(1, never, 12) == "Failed"
+
+    assert times == [0, 5, 10, 12]
+
+
+TRANSIENT = {
+    "too many requests": error("slow down", 429),
+    "server error": error("quota evaluation timed out", 500),
+    "unavailable": error(None, 503),
+    "no status": ApiException(status=0, reason="SSLError"),
+    "no connection": MaxRetryError(MagicMock(), "/api"),
+    "no answer": ReadTimeoutError(MagicMock(), "/api", "Read timed out."),
+}
+
+
+@pytest.mark.parametrize("problem", TRANSIENT.values(), ids=TRANSIENT.keys())
+def test_transient_error_while_waiting_is_tried_again(
+    problem: Exception, pvc: PVC, clock: Clock, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Test that an error that can pass doesn't end the wait, nor restart it.
+
+    Args:
+        problem: The error.
+        pvc: The claim.
+        clock: The clock.
+        caplog: The captured log.
+    """
+    times = refuse(pvc, clock, error(QUOTA), problem, problem, MagicMock())
+
+    assert pvc.create_within_quota(5, never) == "Created"
+
+    assert times == [0, 60, 180, 420]
+    assert caplog.text.count("PVC 'task-1-pvc' can't be created yet (") == 2
+
+
+@pytest.mark.parametrize("problem", TRANSIENT.values(), ids=TRANSIENT.keys())
+def test_transient_error_reading_claim_while_waiting(
+    problem: Exception, pvc: PVC, clock: Clock
+) -> None:
+    """Test that an error reading the claim after a refusal is tried again.
+
+    Args:
+        problem: The error.
+        pvc: The claim.
+        clock: The clock.
+    """
+    times = refuse(pvc, clock, error(QUOTA))
+    existing = MagicMock()
+    pvc.cv1.read_namespaced_persistent_volume_claim.side_effect = [
+        NOT_FOUND,
+        problem,
+        existing,
+    ]
+
+    assert pvc.create_within_quota(5, never) == "Created"
+
+    assert times == [0, 60, 180]
+
+
+def test_transient_errors_end_at_max_queue(
+    pvc: PVC, clock: Clock, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Test that errors while waiting don't extend the max queue time.
+
+    Args:
+        pvc: The claim.
+        clock: The clock.
+        caplog: The captured log.
+    """
+    times = refuse(pvc, clock, error(QUOTA), error(None, 503))
+
+    assert pvc.create_within_quota(5, never, 100) == "Failed"
+
+    assert times == [0, 60, 100]
+    assert "PVC 'task-1-pvc' wasn't created within 100 s: 503 Reason" in caplog.text
+
+
+def test_other_error_while_waiting_is_raised(pvc: PVC, clock: Clock) -> None:
+    """Test that an error that can't pass ends the wait.
+
+    Args:
+        pvc: The claim.
+        clock: The clock.
+    """
+    times = refuse(pvc, clock, error(QUOTA), error(NO_PERMISSION))
+
+    with pytest.raises(ApiException) as raised:
+        pvc.create_within_quota(5, never)
+
+    assert raised.value.status == 403
+    assert times == [0, 60]
 
 
 def test_tries_at_most_every_ten_minutes(pvc: PVC, clock: Clock) -> None:
@@ -297,9 +432,16 @@ def test_existing_claim_is_reused(
         (error(NO_PERMISSION), 403),
         (error(None), 403),
         (error("exceeded quota", 500), 500),
+        (error(None, 503), 503),
         (error("already exists", 409), 404),
     ],
-    ids=["no permission", "no body", "server error", "claim gone meanwhile"],
+    ids=[
+        "no permission",
+        "no body",
+        "server error",
+        "unavailable",
+        "claim gone meanwhile",
+    ],
 )
 def test_other_errors_fail_at_once(
     refusal: ApiException, status: int, pvc: PVC, clock: Clock
@@ -347,7 +489,10 @@ def test_unreadable_body_is_no_quota_refusal(
 
 
 def test_error_reading_existing_claim_is_raised(pvc: PVC, clock: Clock) -> None:
-    """Test that an error reading the claim after a refusal isn't waited for.
+    """Test that an error reading the claim at the first try is raised.
+
+    Its traceback, which goes to the task's system logs, doesn't show the
+    refusal with the namespace's usage.
 
     Args:
         pvc: The claim.
@@ -360,6 +505,9 @@ def test_error_reading_existing_claim_is_raised(pvc: PVC, clock: Clock) -> None:
         pvc.create_within_quota(5, never)
 
     assert raised.value.status == 500
+    assert "used: requests.storage" not in "".join(
+        traceback.format_exception(raised.value)
+    )
 
 
 def test_long_message_is_cut(
@@ -403,27 +551,38 @@ def run(monkeypatch: pytest.MonkeyPatch) -> Callable[[], None]:
 
 
 @pytest.mark.parametrize("status", ["Failed", "Cancelled"])
+@patch("tesk_core.taskmaster.PVC.delete")
 @patch("tesk_core.taskmaster.stop_task_jobs")
 @patch("tesk_core.taskmaster.PVC.create_within_quota")
 def test_task_without_claim_ends(
     mock_create: MagicMock,
     mock_stop: MagicMock,
+    mock_delete: MagicMock,
     status: str,
     run: Callable[[], None],
+    monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Test that a task whose claim isn't created ends without any job.
 
     The taskmaster exits with code 0, so that its pod isn't tried again, and
-    the TESK API reports `SYSTEM_ERROR` for the missing executors.
+    the TESK API reports `SYSTEM_ERROR` for the missing executors. The claim
+    is deleted, not kept (`KEEP_FAILED_PVC`): it holds no files, and may exist
+    after a request without an answer.
 
     Args:
         mock_create: The mocked creation of the claim.
         mock_stop: The mocked stop of a cancelled task's jobs.
+        mock_delete: The mocked deletion of the claim.
         status: The result of the creation.
         run: The run of the task.
+        monkeypatch: The fixture that restores the module state afterwards.
         caplog: The captured log.
     """
+    caplog.set_level(logging.INFO)
+    monkeypatch.setenv("KEEP_FAILED_PVC", "true")
+    # As `run_main` sets it before the claim is created
+    monkeypatch.setattr(taskmaster, "created_pvc", PVC("task-1-pvc"))
     mock_create.return_value = status
 
     with (
@@ -436,6 +595,8 @@ def test_task_without_claim_ends(
     mock_create.assert_called_once_with(7, taskmaster.check_cancelled, 600)
     mock_run.assert_not_called()
     assert mock_stop.called == (status == "Cancelled")
+    mock_delete.assert_called_once()
+    assert "Keeping PVC" not in caplog.text
     expected = {
         "Failed": "Cancelling taskmaster: The PVC can't be created",
         "Cancelled": "Cancelling taskmaster: Cancelled while waiting for storage",

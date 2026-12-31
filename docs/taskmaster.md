@@ -320,7 +320,7 @@ that aren't deleted yet keep running until the taskmaster's job is deleted.
 ### When a storage quota is full
 
 A namespace can limit the storage of its PVCs together, or their number,
-with a `ResourceQuota` (e.g. on `requests.storage` or
+with a `ResourceQuota` (for example, on `requests.storage` or
 `persistentvolumeclaims`). When the quota has no room for the PVC of a new
 task, Kubernetes refuses it. The task then waits for room, which comes when
 other tasks' PVCs are freed:
@@ -333,6 +333,11 @@ other tasks' PVCs are freed:
 - It tries again after a minute, then after twice as long each time, up to
   every 10 minutes. So a task can start up to about 10 minutes after the
   quota has room, and tasks don't start in the order in which they came.
+- If the quota changes while Kubernetes counts the PVC (a conflict, when many
+  tasks start at once), it tries again after 5 seconds.
+- An error of the Kubernetes API that can pass (status 429, 500 and above, or
+  no answer) doesn't end the wait: the taskmaster logs a warning and tries
+  again as above, within the same time.
 - With `TESK_MAX_QUEUE_SECONDS`, it tries a last time after that many
   seconds, then logs an error (`PVC '...' wasn't created within 600 s:
   ...`) and stops: the TESK API reports `SYSTEM_ERROR`. The time counts from
@@ -340,10 +345,21 @@ other tasks' PVCs are freed:
   setting, the task waits until it is canceled.
 - A task that is canceled while it waits stops at the next poll.
 
+!!! warning "Waiting tasks use the quota on pods, CPU and memory"
+
+    The taskmaster's pod runs while its task waits, and counts against a quota
+    on `pods`, CPU or memory in the same namespace. With many waiting tasks,
+    such a quota can fill up, so that Kubernetes refuses the pods of the tasks
+    that have a PVC. Those then can't end and free their storage, and all wait
+    for each other. If your namespace has such a quota, set
+    `TESK_MAX_QUEUE_SECONDS`, so that waiting tasks end, and leave room for
+    the pods of running tasks.
+
 A PVC that alone is larger than the quota's limit can never be created: the
 taskmaster logs an error (`PVC '...' can't be created: ...`) and stops at
-once, also with `SYSTEM_ERROR`. Other errors when creating the PVC (e.g. no
-permission) fail the taskmaster's pod at once, as before.
+once, also with `SYSTEM_ERROR`. Other errors when creating the PVC (for
+example, no permission, or any other error at the first try) fail the
+taskmaster's pod at once, as before.
 
 To keep the waits short, let Kubernetes delete finished tasks soon
 (`TASK_TTL_SECONDS`, see
