@@ -285,9 +285,11 @@ class Task:
         logs = []
         for pod in self.pods():
             try:
-                logs.append(
-                    self.core.read_namespaced_pod_log(pod.metadata.name, self.namespace)
+                log = self.core.read_namespaced_pod_log(
+                    pod.metadata.name, self.namespace
                 )
+                # None as long as the container has logged nothing
+                logs.append(log or "")
             except ApiException as ex:
                 # E.g. a container that hasn't started
                 logs.append(f"No log of pod {pod.metadata.name}: {ex.reason}")
