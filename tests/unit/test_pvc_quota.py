@@ -132,7 +132,7 @@ def refuse(pvc: PVC, clock: Clock, *results: Any) -> list[float]:
     start = clock.now
     times: list[float] = []
 
-    def create(namespace: str, body: Any) -> Any:
+    def create(namespace: str, body: Any, **kwargs: Any) -> Any:
         result = results[min(len(times), len(results) - 1)]
         times.append(clock.now - start)
         if isinstance(result, Exception):
@@ -280,6 +280,29 @@ def test_transient_error_reading_claim_while_waiting(
     assert pvc.create_within_quota(5, never) == "Created"
 
     assert times == [0, 60, 180]
+
+
+def test_requests_have_a_timeout(pvc: PVC, clock: Clock) -> None:
+    """Test that a Kubernetes API that never answers can't block the wait.
+
+    Without a timeout, the client waits forever, and the task notices neither
+    its max queue time nor a cancellation.
+
+    Args:
+        pvc: The claim.
+        clock: The clock.
+    """
+    refuse(pvc, clock, error(QUOTA))
+
+    assert pvc.create_within_quota(5, never, 1) == "Failed"
+
+    for request in (
+        pvc.cv1.create_namespaced_persistent_volume_claim,
+        pvc.cv1.read_namespaced_persistent_volume_claim,
+    ):
+        assert request.call_count == 2
+        for call in request.call_args_list:
+            assert call.kwargs["_request_timeout"] == (5, 30)
 
 
 def test_transient_errors_end_at_max_queue(

@@ -27,6 +27,10 @@ from tesk_core.Util import pprint
 CONFLICT_MARKER = "cannot be fulfilled on resourcequotas"
 # Seconds after which a claim is tried again after such a conflict
 CONFLICT_RETRY_INTERVAL = 5
+# Seconds to connect to and to wait for the Kubernetes API when creating or
+# reading a claim; without them, an API that never answers would block the
+# taskmaster, which then notices neither a cancellation nor the max queue time
+REQUEST_TIMEOUT = (5, 30)
 
 
 class QuotaRefusedError(ApiException):
@@ -164,12 +168,13 @@ class PVC:
                 exist.
             ApiException: The Kubernetes API returned another error than a
                 conflict.
+            HTTPError: The Kubernetes API didn't answer (`REQUEST_TIMEOUT`).
         """
         logging.debug("Creating PVC...")
         logging.debug(pprint(self.spec))
         try:
             return self.cv1.create_namespaced_persistent_volume_claim(
-                self.namespace, self.spec
+                self.namespace, self.spec, _request_timeout=REQUEST_TIMEOUT
             )
         except ApiException as ex:
             error = ex
@@ -185,7 +190,7 @@ class PVC:
         logging.debug("Reading existing PVC: %s", self.name)
         try:
             return self.cv1.read_namespaced_persistent_volume_claim(
-                self.name, self.namespace
+                self.name, self.namespace, _request_timeout=REQUEST_TIMEOUT
             )
         except ApiException as ex:
             if refusal is None or ex.status != 404:

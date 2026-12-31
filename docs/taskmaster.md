@@ -336,8 +336,8 @@ other tasks' PVCs are freed:
 - If the quota changes while Kubernetes counts the PVC (a conflict, when many
   tasks start at once), it tries again after 5 seconds.
 - An error of the Kubernetes API that can pass (status 429, 500 and above, or
-  no answer) doesn't end the wait: the taskmaster logs a warning and tries
-  again as above, within the same time.
+  no answer within 30 seconds) doesn't end the wait: the taskmaster logs a
+  warning and tries again as above, within the same time.
 - With `TESK_MAX_QUEUE_SECONDS`, it tries a last time after that many
   seconds, then logs an error (`PVC '...' wasn't created within 600 s:
   ...`) and stops: the TESK API reports `SYSTEM_ERROR`. The time counts from
