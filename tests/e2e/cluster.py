@@ -96,6 +96,7 @@ class Task:
         ignore_error: set[int] | None = None,
         namespace: str = NAMESPACE,
         taskmaster_resources: dict[str, Any] | None = None,
+        disk_gb: float = 0.1,
     ) -> None:
         """Describe the task and its taskmaster job; `submit` creates the job.
 
@@ -116,6 +117,7 @@ class Task:
             namespace: The namespace of the task's jobs.
             taskmaster_resources: The resources of the taskmaster's
                 container, if any.
+            disk_gb: The size of the task's PVC, in GiB.
         """
         self.batch = batch
         self.core = core
@@ -134,7 +136,7 @@ class Task:
             "inputs": inputs or [],
             "outputs": outputs or [],
             "volumes": [],
-            "resources": {"disk_gb": 0.1},
+            "resources": {"disk_gb": disk_gb},
         }
         container: dict[str, Any] = {
             "name": "taskmaster",

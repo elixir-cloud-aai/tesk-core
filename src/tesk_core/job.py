@@ -30,7 +30,7 @@ NOT_CREATED_REASON = "its pods can't be created"
 # Seconds to connect to and to wait for the Kubernetes API when reading a
 # job's events, per attempt
 EVENTS_TIMEOUT = (5, 10)
-# The most characters of an event's message in the log
+# The most characters of a message of Kubernetes in the log
 MAX_MESSAGE_LENGTH = 2000
 # Parts of the message of a `FailedCreate` event with which Kubernetes
 # refuses a pod as it is: invalid (e.g. a request above the default limit of
@@ -49,7 +49,7 @@ TEMPORARY_MARKERS = (
 )
 # A quota's usage in its refusal, left out of the log
 QUOTA_USAGE_PATTERN = re.compile(r"used: \S+?(?=, limited: )")
-# A quota's refusal: what the pod requests, what the namespace uses, and the
+# A quota's refusal: what the object requests, what the namespace uses, and the
 # quota's hard limits, each as `name=quantity,...`
 QUOTA_PATTERN = re.compile(
     r"exceeded quota: .*?, requested: (\S+), used: \S+, limited: (\S+)"
@@ -59,7 +59,8 @@ QUOTA_PATTERN = re.compile(
 CREATE_CHECK_DELAY = 10
 # The longest interval between reads of a job's events: the interval starts
 # at `POD_CHECK_INTERVAL` and doubles after each read that doesn't end the
-# job, so that jobs that wait long (e.g. for a quota) read them rarely
+# job, so that jobs that wait long (e.g. for a quota) read them rarely; also
+# the longest interval between tries to create a claim that a quota refuses
 MAX_CREATE_CHECK_INTERVAL = 600
 # Seconds that Kubernetes may wait before it retries a failed pod (its
 # longest pod failure backoff), which a job whose pod failed gets on top of
@@ -124,14 +125,15 @@ def permanent_create_error(message: str) -> bool:
 
 
 def beyond_quota(message: str) -> bool:
-    """Tell whether a pod that a quota refuses requests more than its limit.
+    """Tell whether an object that a quota refuses requests more than its limit.
 
     Args:
-        message: The message of a `FailedCreate` event of the pod's job.
+        message: The refusal: the message of a `FailedCreate` event of a
+            pod's job, or of the API's error for the task's claim.
 
     Returns:
         Whether the message is a quota's refusal (`QUOTA_PATTERN`) in which
-        the pod alone requests more of a resource than the quota's hard
+        the object alone requests more of a resource than the quota's hard
         limit, so that no other task's end makes room; `False` for other
         messages, or quantities that can't be read.
     """
@@ -195,8 +197,8 @@ def _event_time(event: Any) -> datetime:
     return datetime.min.replace(tzinfo=timezone.utc)
 
 
-def _shorten(message: str) -> str:
-    """Shorten an event's message for the log, which the task's user sees.
+def shorten_message(message: str) -> str:
+    """Shorten a message of Kubernetes for the log, which the task's user sees.
 
     Args:
         message: The message.
@@ -598,7 +600,9 @@ class Job:
         message = self.failed_create_message(job)
         if message is not None and permanent_create_error(message):
             logging.error(
-                "Pods of job '%s' can't be created: %s", self.name, _shorten(message)
+                "Pods of job '%s' can't be created: %s",
+                self.name,
+                shorten_message(message),
             )
             self.status = self.end_unschedulable(reason=NOT_CREATED_REASON)
             return True
@@ -607,7 +611,7 @@ class Job:
                 "No pod of job '%s' was created within %s s: %s",
                 self.name,
                 max_wait,
-                _shorten(message)
+                shorten_message(message)
                 if message is not None
                 else "see the job's events (kubectl describe job)",
             )

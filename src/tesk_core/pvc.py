@@ -1,13 +1,74 @@
 """The persistent volume claim of a task."""
 
+from collections.abc import Callable
+import json
 import logging
 import os
+import time
 from typing import Any
 
 from kubernetes import client
 from kubernetes.client.rest import ApiException
 
+from tesk_core.job import (
+    MAX_CREATE_CHECK_INTERVAL,
+    POD_CHECK_INTERVAL,
+    beyond_quota,
+    shorten_message,
+)
 from tesk_core.Util import pprint
+
+# Parts of the message with which Kubernetes refuses a claim because of a
+# quota, for a reason that can resolve by waiting: other claims use the quota
+# up, its usage isn't known yet, or it changed while Kubernetes counted the
+# claim
+QUOTA_MARKERS = (
+    "exceeded quota",
+    "status unknown for quota",
+    "cannot be fulfilled on resourcequotas",
+)
+
+
+class QuotaRefusedError(ApiException):
+    """A quota refuses the claim (`QUOTA_MARKERS`).
+
+    Attributes:
+        message: Kubernetes' message.
+    """
+
+    def __init__(self, status: int, reason: str, message: str) -> None:
+        """Describe the refusal.
+
+        Args:
+            status: The HTTP status of the Kubernetes API's response.
+            reason: Its reason.
+            message: Kubernetes' message.
+        """
+        super().__init__(status, reason)
+        self.message = message
+
+
+def quota_refusal(ex: ApiException) -> str | None:
+    """Get the message with which a quota refuses a claim.
+
+    Args:
+        ex: The error of the Kubernetes API when creating the claim.
+
+    Returns:
+        The message in the error's response body, if the API refused the
+        request (status 403 or 409) and the message has one of
+        `QUOTA_MARKERS`; otherwise `None`.
+    """
+    if ex.status not in (403, 409):
+        return None
+    try:
+        body = json.loads(ex.body or "")
+    except ValueError:
+        return None
+    message = body.get("message") if isinstance(body, dict) else None
+    if isinstance(message, str) and any(marker in message for marker in QUOTA_MARKERS):
+        return message
+    return None
 
 
 class PVC:
@@ -90,11 +151,17 @@ class PVC:
     def create(self) -> Any:
         """Create the claim, or read it if it exists.
 
+        A claim that exists (of an earlier attempt of the taskmaster's pod)
+        is also read if a quota refuses the request: Kubernetes checks the
+        quota first.
+
         Returns:
             The claim, as returned by the Kubernetes API.
 
         Raises:
-            ApiException: The Kubernetes API returned an error other than a
+            QuotaRefusedError: A quota refuses the claim, and it doesn't
+                exist.
+            ApiException: The Kubernetes API returned another error than a
                 conflict.
         """
         logging.debug("Creating PVC...")
@@ -104,16 +171,92 @@ class PVC:
                 self.namespace, self.spec
             )
         except ApiException as ex:
-            if ex.status == 409:
+            refusal = quota_refusal(ex)
+            if ex.status == 409 or refusal is not None:
                 logging.debug("Reading existing PVC: %s", self.name)
-                return self.cv1.read_namespaced_persistent_volume_claim(
-                    self.name, self.namespace
-                )
+                try:
+                    return self.cv1.read_namespaced_persistent_volume_claim(
+                        self.name, self.namespace
+                    )
+                except ApiException as read_ex:
+                    if refusal is None or read_ex.status != 404:
+                        raise
+                raise QuotaRefusedError(ex.status, ex.reason, refusal) from ex
             # Without the response body, which can repeat the request
             logging.debug(
                 "Can't create PVC '%s': %s %s", self.name, ex.status, ex.reason
             )
             raise ApiException(ex.status, ex.reason) from ex
+
+    def create_within_quota(
+        self,
+        poll_interval: float,
+        check_cancelled: Callable[[], bool],
+        max_queue: int | None = None,
+    ) -> str:
+        """Create the claim (`create`); wait while a quota has no room for it.
+
+        A claim that a quota refuses is tried again after
+        `POD_CHECK_INTERVAL` seconds, then after twice as long each time, up
+        to `MAX_CREATE_CHECK_INTERVAL`, and a last time after `max_queue`. A
+        claim that alone requests more than the quota's limit
+        (`beyond_quota`) isn't waited for. The log, which the TESK API shows
+        in the task's system logs, has Kubernetes' message.
+
+        Args:
+            poll_interval: Seconds between checks for cancellation.
+            check_cancelled: Tells whether the task was cancelled.
+            max_queue: Seconds after which to give up; `None` waits forever.
+
+        Returns:
+            `Created` (or it exists), `Failed` if the quota refuses the
+            claim for good or for longer than `max_queue`, or `Cancelled`.
+
+        Raises:
+            ApiException: The Kubernetes API returned an error other than a
+                quota's refusal, at any try.
+        """
+        next_try = time.monotonic()
+        deadline = None if max_queue is None else next_try + max_queue
+        interval = float(POD_CHECK_INTERVAL)
+        waiting = False
+        while True:
+            now = time.monotonic()
+            if now >= next_try:
+                try:
+                    self.create()
+                    return "Created"
+                except QuotaRefusedError as ex:
+                    message = ex.message
+                if beyond_quota(message):
+                    logging.error(
+                        "PVC '%s' can't be created: %s",
+                        self.name,
+                        shorten_message(message),
+                    )
+                    return "Failed"
+                if deadline is not None and now >= deadline:
+                    logging.error(
+                        "PVC '%s' wasn't created within %s s: %s",
+                        self.name,
+                        max_queue,
+                        shorten_message(message),
+                    )
+                    return "Failed"
+                if not waiting:
+                    logging.warning(
+                        "PVC '%s' can't be created yet; waiting for the quota: %s",
+                        self.name,
+                        shorten_message(message),
+                    )
+                    waiting = True
+                next_try = now + interval
+                if deadline is not None:
+                    next_try = min(next_try, deadline)
+                interval = min(2 * interval, MAX_CREATE_CHECK_INTERVAL)
+            time.sleep(poll_interval)
+            if check_cancelled():
+                return "Cancelled"
 
     def delete(self, request_timeout: tuple[float, float] | None = None) -> None:
         """Delete the claim.
