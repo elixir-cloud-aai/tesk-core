@@ -91,7 +91,7 @@ def test_max_queue_seconds_invalid(
         assert max_queue_seconds() is None
 
     assert taskmaster.max_queue_env in caplog.text
-    assert "pods wait to be scheduled forever" in caplog.text
+    assert "pods and PVCs wait forever" in caplog.text
 
 
 def test_new_job_max_queue(monkeypatch: pytest.MonkeyPatch) -> None:

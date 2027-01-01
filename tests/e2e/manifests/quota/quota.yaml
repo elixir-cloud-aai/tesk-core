@@ -1,6 +1,7 @@
 # A namespace like those of clusters that require resource limits (e.g.
 # CERIT-SC): a `ResourceQuota` on `limits.cpu`, which refuses every
-# container without a CPU limit, and a `LimitRange` with a default memory
+# container without a CPU limit, and on `requests.storage`, which tests fill
+# up (`tests/e2e/test_taskmaster_e2e.py`), and a `LimitRange` with a default memory
 # limit below what tasks request, and a maximum that refuses larger
 # containers. The taskmaster's service account and role are the same as in
 # `../rbac.yaml`; keep them in sync. A second role grants `list` on
@@ -22,6 +23,7 @@ metadata:
 spec:
   hard:
     limits.cpu: "8"
+    requests.storage: 2Gi
 ---
 apiVersion: v1
 kind: LimitRange
