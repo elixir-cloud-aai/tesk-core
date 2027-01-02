@@ -178,6 +178,48 @@ def test_record_output_logs(core: MagicMock, batch: MagicMock) -> None:
     assert stored(batch) == LOGS
 
 
+def test_record_output_logs_without_credentials(
+    core: MagicMock, batch: MagicMock
+) -> None:
+    """Test that the stored URLs hold no credentials of the outputs' URLs.
+
+    Args:
+        core: The mocked client of the core API.
+        batch: The mocked client of the batch API.
+    """
+    query = "?X-Amz-Credential=key&X-Amz-Signature=abc123"
+    outputs = [
+        {"path": "/out/a", "url": f"https://user:pw@h/a{query}", "type": "FILE"},
+        {"path": "/out/d", "url": f"https://h/d/{query}", "type": "DIRECTORY"},
+        {
+            "path": "/out/*.txt",
+            "path_prefix": "/out",
+            "url": f"https://h/w{query}",
+            "type": "FILE",
+        },
+        # The `?` of other schemes is kept: it can be part of an S3 key
+        {"path": "/out/k", "url": "s3://b/k?v=1", "type": "FILE"},
+    ]
+    core.read_namespaced_pod_log.return_value = line(
+        [
+            {"output": 0, "relative": "", "size_bytes": "1"},
+            {"output": 1, "relative": "x y", "size_bytes": "2"},
+            {"output": 2, "relative": "b.txt", "size_bytes": "3"},
+            {"output": 3, "relative": "", "size_bytes": "4"},
+        ]
+    )
+
+    with patch("tesk_core.taskmaster.client.CoreV1Api", return_value=core):
+        record_output_logs(JOB, outputs)
+
+    assert [entry["url"] for entry in stored(batch)] == [
+        "https://h/a",
+        "https://h/d/x%20y",
+        "https://h/w/b.txt",
+        "s3://b/k?v=1",
+    ]
+
+
 def test_record_output_logs_cut(
     core: MagicMock,
     batch: MagicMock,

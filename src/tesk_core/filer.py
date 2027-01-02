@@ -48,6 +48,7 @@ from tesk_core.transput import (
     output_has_unsafe_entry,
     unsafe_name,
     url_for_log,
+    url_for_output_log,
     within,
 )
 from tesk_core.Util import configure_logging
@@ -1793,7 +1794,9 @@ def files_below(local: str) -> Iterator[tuple[str, int]]:
 def output_file_url(output: dict[str, Any], relative: str) -> tuple[str, str]:
     """Get the URL and the path in the executors of an uploaded file.
 
-    As the upload derives them (see `url_join` and `upload_matches`).
+    As the upload derives them (see `url_join` and `upload_matches`), but
+    without the credentials that the output's URL can hold (see
+    `url_for_output_log`).
 
     Args:
         output: The output.
@@ -1805,13 +1808,14 @@ def output_file_url(output: dict[str, Any], relative: str) -> tuple[str, str]:
     """
     wildcards = bool(output.get("path_prefix")) and hasWildcards(output["path"])
     base = taskPath(output["path_prefix"] if wildcards else output["path"])
+    url = url_for_output_log(output["url"])
     if not relative:
-        return output["url"], base
+        return url, base
     path = base.rstrip("/") + "/" + relative
-    if not wildcards and urlsplit(output["url"]).scheme == "ftp":
+    if not wildcards and urlsplit(url).scheme == "ftp":
         # The FTP upload of a directory appends the path as it is
-        return output["url"] + "/" + relative, path
-    return url_join(output["url"], relative), path
+        return url + "/" + relative, path
+    return url_join(url, relative), path
 
 
 def raise_error(err: OSError) -> NoReturn:
