@@ -29,8 +29,10 @@ def url_for_log(url: str) -> str:
 
 
 # URLs in free text: a scheme, `://`, and anything up to whitespace, quotes
-# or angle brackets
-URL_IN_TEXT = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s\"'<>]+")
+# or angle brackets. Words that aren't URLs match too, without group 1:
+# otherwise, the search would start again at each letter of a long word (e.g.,
+# a DNA sequence in a command) and read to its end each time
+URL_IN_TEXT = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*(://[^\s\"'<>]+)?")
 # Characters of HTTP error bodies logged at most
 BODY_LOG_LIMIT = 1000
 # Query values shorter than this are not redacted from bodies: replacing,
@@ -53,11 +55,13 @@ def redact_urls(text: str) -> str:
         """Strip one URL.
 
         Args:
-            match: The URL.
+            match: The URL, or a word that isn't one.
 
         Returns:
-            The stripped URL, or `<URL>`.
+            The stripped URL, or `<URL>`; the word as it is.
         """
+        if not match.group(1):
+            return match.group(0)
         try:
             return url_for_log(match.group(0))
         except ValueError:
