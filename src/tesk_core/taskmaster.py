@@ -29,6 +29,7 @@ from tesk_core.job import (
     JOB_FAILED_CONDITIONS,
     Job,
     delete_job_quietly,
+    error_reason,
 )
 from tesk_core.path import hasWildcards, taskPath, wildcardRoot
 from tesk_core.pvc import PVC
@@ -85,8 +86,9 @@ max_seconds = 2**31 - 1
 # job (`backoffLimit`, an int32 too)
 executor_backoff_env = "EXECUTOR_BACKOFF_LIMIT"
 filer_backoff_env = "FILER_BACKOFF_LIMIT"
-# The setting with the seconds after which a pod that can't be scheduled
-# ends the task (`SYSTEM_ERROR`); unset, pods wait to be scheduled forever
+# The setting with the seconds after which a pod that can't be scheduled, or
+# a claim that a used-up quota refuses, ends the task (`SYSTEM_ERROR`);
+# unset, they wait forever
 max_queue_env = "TESK_MAX_QUEUE_SECONDS"
 # The annotation of an executor's job with which the TESK API passes the
 # executor's `ignore_error` (TES 1.1): with the value `true`, the task goes
@@ -105,7 +107,7 @@ output_log_keys = {"output", "relative", "size_bytes"}
 # which count as lines here; 1,000 leave room for the filer's line of up to
 # 100,000 bytes
 output_logs_tail_lines = 1000
-# The max queue time of the task's jobs; set by `main`
+# The max queue time of the task's jobs and its claim; set by `main`
 max_queue: int | None = None
 # References to the taskmaster's job, which owns the jobs that it creates;
 # set by `init_own_job`, none if the job can't be read
@@ -389,8 +391,10 @@ def task_pvc(data: dict[str, Any]) -> PVC | None:
 def init_pvc(data: dict[str, Any], filer: Filer) -> PVC:
     """Create the task's persistent volume claim and stage the inputs.
 
-    The inputs filer job runs only if the task has inputs. Exits
-    (`exit_cancelled`) if it doesn't complete.
+    While a storage quota has no room for the claim, waits for up to the max
+    queue time (`max_queue`). The inputs filer job runs only if the task has
+    inputs. Exits (`exit_cancelled`) if the quota refuses the claim for good
+    or for too long, if the task is cancelled, or if the job doesn't complete.
 
     Args:
         data: The task.
@@ -410,7 +414,15 @@ def init_pvc(data: dict[str, Any], filer: Filer) -> PVC:
     pvc.set_volume_mounts(mounts)
     filer.add_volume_mount(pvc)
 
-    pvc.create()
+    status = pvc.create_within_quota(poll_interval, check_cancelled, max_queue)
+    if status != "Created":
+        # Also with `KEEP_FAILED_PVC`: it has no files, if it exists at all
+        # (after a request without an answer)
+        delete_created_pvc(keep_failed=False)
+    if status == "Cancelled":
+        cancel_task(data, "Cancelled while waiting for storage")
+    if status != "Created":
+        exit_cancelled("The PVC can't be created")
     # to global var for cleanup purposes
     created_pvc = pvc
 
@@ -892,7 +904,8 @@ def delete_created_pvc(*, keep_failed: bool = True) -> None:
 
     Args:
         keep_failed: Whether `keep_failed_pvc` can keep the claim: true when
-            the taskmaster stops early, false when the task completed.
+            the taskmaster stops early, false when the task completed or
+            never got its claim.
     """
     global created_pvc  # noqa: PLW0603 -- module state, see `clean_on_interrupt`
     pvc = created_pvc
@@ -1088,18 +1101,6 @@ def record_output_logs(job_name: str, outputs: list[dict[str, Any]]) -> None:
         )
 
 
-def error_reason(ex: Exception) -> str:
-    """Describe an error of the Kubernetes API, without its response body.
-
-    Args:
-        ex: The error.
-
-    Returns:
-        The status and reason of an API error, or the error's text.
-    """
-    return f"{ex.status} {ex.reason}" if isinstance(ex, ApiException) else str(ex)
-
-
 def is_job_cancelled(job_name: str) -> bool:
     """Tell whether the TESK API labelled the taskmaster's job as cancelled.
 
@@ -1241,14 +1242,15 @@ def task_ttl_seconds() -> int | None:
 
 
 def max_queue_seconds() -> int | None:
-    """Get the max queue time of the task's pods from `TESK_MAX_QUEUE_SECONDS`.
+    """Get the max queue time of pods and the claim from `TESK_MAX_QUEUE_SECONDS`.
 
     Returns:
-        The seconds after which a pod that can't be scheduled ends the task:
-        a whole number from 1 to `max_seconds`. None if the setting is unset
-        or empty, or invalid, which is logged: pods wait forever.
+        The seconds after which a pod that can't be scheduled, or a claim
+        that a used-up quota refuses, ends the task: a whole number from 1 to
+        `max_seconds`. None if the setting is unset or empty, or invalid,
+        which is logged: they wait forever.
     """
-    return env_seconds(max_queue_env, 1, "pods wait to be scheduled forever")
+    return env_seconds(max_queue_env, 1, "pods and PVCs wait forever")
 
 
 def init_own_job() -> None:

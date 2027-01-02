@@ -5,17 +5,22 @@ and, where there are outputs, what the HTTP server received: what the TESK
 API derives a task's state from.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 import json
+import time
+from typing import Any
 import uuid
 
 from kubernetes import client
+from kubernetes.client.rest import ApiException
+import pytest
 
 from tests.e2e.cluster import (
     HTTP_POD,
     HTTP_URL,
     NAMESPACE,
     QUOTA_NAMESPACE,
+    TASK_TIMEOUT,
     Task,
     condition,
 )
@@ -321,3 +326,108 @@ def test_executor_that_cant_be_created_ends_task(
     logs = task.logs()
     assert "can't be created" in logs, logs
     assert "maximum memory usage per Container is 1Gi" in logs, logs
+
+
+@pytest.fixture
+def full_storage_quota(core: client.CoreV1Api) -> Iterator[Callable[[], None]]:
+    """Fill the storage quota of the quota's namespace with a claim.
+
+    Args:
+        core: The client of the core API.
+
+    Yields:
+        A function that deletes the claim, which frees the quota.
+    """
+    name = f"filler-{uuid.uuid4().hex[:8]}"
+    # All but 48Mi of the 2Gi in `quota.yaml`: less than a task's 0.1Gi
+    body = {
+        "apiVersion": "v1",
+        "kind": "PersistentVolumeClaim",
+        "metadata": {"name": name},
+        "spec": {
+            "accessModes": ["ReadWriteOnce"],
+            "resources": {"requests": {"storage": "2000Mi"}},
+        },
+    }
+    # The claims of earlier tests may still go
+    deadline = time.monotonic() + TASK_TIMEOUT
+    while True:
+        try:
+            core.create_namespaced_persistent_volume_claim(QUOTA_NAMESPACE, body)
+            break
+        except ApiException as ex:
+            if ex.status != 403 or time.monotonic() > deadline:
+                raise
+            time.sleep(2)
+
+    def free() -> None:
+        try:
+            core.delete_namespaced_persistent_volume_claim(name, QUOTA_NAMESPACE)
+        except ApiException as ex:
+            if ex.status != 404:
+                raise
+
+    yield free
+    free()
+
+
+# A task that has a PVC, in the namespace with the quotas
+QUOTA_TASK: dict[str, Any] = {
+    "inputs": [{"path": "/data/in/a.txt", "type": "FILE", "content": "quota;"}],
+    "resources": {"requests": {"cpu": "100m"}, "limits": {"cpu": "100m"}},
+    "namespace": QUOTA_NAMESPACE,
+    "taskmaster_resources": {
+        "requests": {"cpu": "100m", "memory": "128Mi"},
+        "limits": {"cpu": "1", "memory": "512Mi"},
+    },
+}
+
+
+def test_task_waits_for_storage_quota(
+    run_task: Callable[..., Task], full_storage_quota: Callable[[], None]
+) -> None:
+    """Test that a task waits while the storage quota is full, then runs.
+
+    Before, the taskmaster crashed and the task ended in `SYSTEM_ERROR`
+    (issue #196).
+    """
+    task = run_task(["true"], **QUOTA_TASK)
+    task.wait(lambda: "waiting for the quota" in task.logs(), "the task to wait")
+    assert task.pvc() is None
+
+    full_storage_quota()
+
+    assert task.wait_finished() == "Complete", task.logs()
+    assert condition(task.job("-ex-00"), "Complete"), task.logs()
+
+
+def test_task_waiting_for_storage_quota_is_cancelled(
+    run_task: Callable[..., Task],
+    batch: client.BatchV1Api,
+    full_storage_quota: Callable[[], None],
+) -> None:
+    """Test that a task that waits for the storage quota can be cancelled."""
+    task = run_task(["true"], **QUOTA_TASK)
+    task.wait(lambda: "waiting for the quota" in task.logs(), "the task to wait")
+
+    batch.patch_namespaced_job(
+        task.name,
+        task.namespace,
+        {"metadata": {"labels": {"task-status": "Cancelled"}}},
+    )
+
+    assert task.wait_finished() == "Complete", task.logs()
+    assert "Cancelled while waiting for storage" in task.logs()
+    assert task.pvc() is None
+    assert task.job("-inputs-filer") is None
+
+
+def test_pvc_beyond_storage_quota_ends_task(run_task: Callable[..., Task]) -> None:
+    """Test that a PVC larger than the storage quota ends the task at once."""
+    task = run_task(["true"], disk_gb=3, **QUOTA_TASK)
+
+    assert task.wait_finished() == "Complete", task.logs()
+    logs = task.logs()
+    assert f"PVC '{task.name}-pvc' can't be created" in logs, logs
+    assert "limited: requests.storage=2Gi" in logs, logs
+    assert task.job("-inputs-filer") is None

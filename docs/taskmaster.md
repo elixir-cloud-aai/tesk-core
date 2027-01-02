@@ -116,7 +116,8 @@ completed, and still counts against the namespace's storage quota
 that the TESK API reports, stay until they are deleted, by hand or after a
 TTL (see [Deleting finished tasks](#deleting-finished-tasks)). In a
 namespace with a storage quota, set `TASK_TTL_SECONDS`: without it, the
-PVCs of finished tasks fill the quota, and new tasks fail to create theirs.
+PVCs of finished tasks fill the quota, and new tasks wait for storage (see
+[When a storage quota is full](#when-a-storage-quota-is-full)).
 To keep the PVCs of tasks that don't complete, e.g. to inspect their files,
 set `KEEP_FAILED_PVC` to `true`; then delete them yourself, or let the TTL
 delete them with the task. Tasks that complete delete their PVC either
@@ -250,7 +251,8 @@ once, doesn't read events again, and ends a job without pods only after
 pod Kubernetes refuses waits forever, as before. Other errors reading the
 events are logged as warnings, and the next read tries again.
 
-The max queue time covers the pods of the task's jobs only, not the
+The max queue time covers the pods of the task's jobs and its PVC (see
+[below](#when-a-storage-quota-is-full)), each on its own, not the
 taskmaster's own pod: a task whose taskmaster can't be scheduled (or
 created) waits as before.
 
@@ -316,6 +318,55 @@ and the deletions have to finish within the pod's termination grace period
 (30 seconds by default); Kubernetes kills the taskmaster after it, and jobs
 that aren't deleted yet keep running until the taskmaster's job is deleted.
 
+### When a storage quota is full
+
+A namespace can limit the storage of its PVCs together, or their number,
+with a `ResourceQuota` (for example, on `requests.storage` or
+`persistentvolumeclaims`). When the quota has no room for the PVC of a new
+task, Kubernetes refuses it. The task then waits for room, which comes when
+other tasks' PVCs are freed:
+
+- It runs no job and has no PVC meanwhile, so it holds no storage. The TESK
+  API reports it as `INITIALIZING`.
+- The taskmaster logs a warning with Kubernetes' message once (`PVC '...'
+  can't be created yet; waiting for the quota: ...`), which shows in the
+  task's system logs. As for pods, the quota's usage is left out.
+- It tries again after a minute, then after twice as long each time, up to
+  every 10 minutes. So a task can start up to about 10 minutes after the
+  quota has room, and tasks don't start in the order in which they came.
+- If the quota changes while Kubernetes counts the PVC (a conflict, when many
+  tasks start at once), it tries again after 5 seconds.
+- An error of the Kubernetes API that can pass (status 429, 500 and above, or
+  no answer within 30 seconds) doesn't end the wait: the taskmaster logs a
+  warning and tries again as above, within the same time.
+- With `TESK_MAX_QUEUE_SECONDS`, it tries a last time after that many
+  seconds, then logs an error (`PVC '...' wasn't created within 600 s:
+  ...`) and stops: the TESK API reports `SYSTEM_ERROR`. The time counts from
+  the first try, anew if the taskmaster's pod is replaced. Without the
+  setting, the task waits until it is canceled.
+- A task that is canceled while it waits stops at the next poll.
+
+!!! warning "Waiting tasks use the quota on pods, CPU and memory"
+
+    The taskmaster's pod runs while its task waits, and counts against a quota
+    on `pods`, CPU or memory in the same namespace. With many waiting tasks,
+    such a quota can fill up, so that Kubernetes refuses the pods of the tasks
+    that have a PVC. Those then can't end and free their storage, and all wait
+    for each other. If your namespace has such a quota, set
+    `TESK_MAX_QUEUE_SECONDS`, so that waiting tasks end, and leave room for
+    the pods of running tasks.
+
+A PVC that alone is larger than the quota's limit can never be created: the
+taskmaster logs an error (`PVC '...' can't be created: ...`) and stops at
+once, also with `SYSTEM_ERROR`. Other errors when creating the PVC (for
+example, no permission, or any other error at the first try) fail the
+taskmaster's pod at once, as before.
+
+To keep the waits short, let Kubernetes delete finished tasks soon
+(`TASK_TTL_SECONDS`, see
+[Deleting finished tasks](#deleting-finished-tasks)): their PVCs count
+against the quota until then.
+
 ## Options
 
 The TESK API sets these in the taskmaster's job; they are listed for
@@ -353,7 +404,7 @@ credentials come from a Kubernetes secret (see [Filer](filer.md#ftp)).
 | `FILER_BACKOFF_LIMIT` | Retries of each filer job (`backoffLimit`), from 0 to 2147483647; unset or empty, Kubernetes' default. Other values log an error and are ignored. |
 | `FILER_HTTP_TIMEOUT` | Timeout of the filer's HTTP(S) requests (not FTP or S3), in seconds, for connecting and each read (see [Filer](filer.md#https)); passed on to the filer; 300 if unset. |
 | `STORAGE_CLASS_NAME` | Storage class of the task's PVC; the cluster's default if unset. |
-| `TESK_MAX_QUEUE_SECONDS` | Seconds after which a pod that the scheduler can't place, or a job whose pod Kubernetes doesn't create for a reason that can resolve (e.g. a used-up quota), ends the task with `SYSTEM_ERROR` (see [What it does](#what-it-does)), from 1 to 2147483647; unset or empty waits forever. Other values log an error and wait forever. Pods that Kubernetes refuses for good end the task without it, if the taskmaster may list events. |
+| `TESK_MAX_QUEUE_SECONDS` | Seconds after which a pod that the scheduler can't place, a job whose pod Kubernetes doesn't create for a reason that can resolve (e.g. a used-up quota), or a PVC that a full storage quota refuses, ends the task with `SYSTEM_ERROR` (see [What it does](#what-it-does)), from 1 to 2147483647; unset or empty waits forever. Other values log an error and wait forever. Pods that Kubernetes refuses for good end the task without it, if the taskmaster may list events. |
 | `TASK_TTL_SECONDS` | Seconds after which Kubernetes deletes the taskmaster's finished job, and with it the task's jobs and PVC (`ttlSecondsAfterFinished`; see [Deleting finished tasks](#deleting-finished-tasks)), from 0 to 2147483647; unset or empty keeps them. Other values log an error and set no TTL. |
 | `KEEP_FAILED_PVC` | `true` keeps the PVC of a task that doesn't complete (a job failed, or the task was cancelled), until the taskmaster's job is deleted, by hand or after `TASK_TTL_SECONDS`; unset, empty or `false` deletes it (see above). Other values log a warning and delete it. |
 | `FILER_POD_SECURITY_CONTEXT`, `FILER_SECURITY_CONTEXT` | Security context of the filer's pod and of its container, as JSON objects; each replaces its whole default (repeat the default fields that you want to keep, see [Pod security](filer.md#pod-security)), and `{}` leaves it out. Unset or empty values keep the defaults; values that aren't JSON objects, or whose fields or types don't fit Kubernetes' `PodSecurityContext` or `SecurityContext`, log an error and keep them too. |

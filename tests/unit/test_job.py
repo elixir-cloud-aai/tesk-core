@@ -775,7 +775,8 @@ def pending_pod(
     Returns:
         The list with the pending pod.
     """
-    since = START_TIME - datetime.timedelta(minutes=minutes)
+    # Not `START_TIME`: a slow run would come close to the job's timeout
+    since = datetime.datetime.now(timezone.utc) - datetime.timedelta(minutes=minutes)
     statuses = (
         None
         if reason is None
@@ -1056,7 +1057,8 @@ def unschedulable_pod(
         {
             "metadata": {
                 "name": "pod",
-                "creation_timestamp": START_TIME - datetime.timedelta(minutes=minutes),
+                "creation_timestamp": datetime.datetime.now(timezone.utc)
+                - datetime.timedelta(minutes=minutes),
             },
             "status": {
                 "phase": "Pending",

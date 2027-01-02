@@ -128,6 +128,21 @@ error that says why:
   the server answer with 307 or 308.
 - More than 10 in a row (before, 30).
 
+### Tasks wait when a storage quota is full
+
+When a `ResourceQuota` had no room for the PVC of a new task, the task ended
+in `SYSTEM_ERROR` seconds after it started
+([#196](https://github.com/elixir-cloud-aai/tesk-core/issues/196)). It now
+waits until the quota has room, for up to `TESK_MAX_QUEUE_SECONDS`, or
+forever if that isn't set; only a PVC that alone is larger than the quota
+allows still ends the task at once (see
+[When a storage quota is full](taskmaster.md#when-a-storage-quota-is-full)).
+If you set `TESK_MAX_QUEUE_SECONDS`, check that it leaves enough time for
+storage, too: finished tasks free theirs only after `TASK_TTL_SECONDS`. If
+the namespace also has a quota on pods, CPU or memory, set it: the pods of
+waiting tasks count against that quota, and can keep running tasks from
+getting theirs. This needs no new permission.
+
 ### PVCs go with their task
 
 The task's PVC is now owned by the taskmaster's job, like its filer and
