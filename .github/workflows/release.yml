@@ -124,7 +124,7 @@ jobs:
       # points to the release commit and that no published release of the tag
       # exists yet
       - name: Check release notes
-        uses: elixir-cloud-aai/.github/actions/publish-release@bf3840c9c072aaf37d6cafe199aaa1994087d1ef # v1.2.0
+        uses: elixir-cloud-aai/.github/actions/publish-release@dcd7fa1486ed33b3d7f680d00510de71bfbfb82e # v1.3.0
         with:
           notes: docs/releases/${{ steps.version.outputs.version }}.md
           commit: ${{ steps.version.outputs.sha }}
@@ -264,7 +264,7 @@ jobs:
           fi
           echo "digest=${digest}" >> "${GITHUB_OUTPUT}"
       - name: Scan image
-        uses: elixir-cloud-aai/.github/actions/scan-image@bf3840c9c072aaf37d6cafe199aaa1994087d1ef # v1.2.0
+        uses: elixir-cloud-aai/.github/actions/scan-image@dcd7fa1486ed33b3d7f680d00510de71bfbfb82e # v1.3.0
         with:
           image: ${{ env.IMAGE_NAME }}@${{ steps.digest.outputs.digest }}
           category: release-${{ matrix.image }}
@@ -425,7 +425,7 @@ jobs:
           persist-credentials: false
           ref: ${{ needs.prepare.outputs.sha }}
       - name: Create release
-        uses: elixir-cloud-aai/.github/actions/publish-release@bf3840c9c072aaf37d6cafe199aaa1994087d1ef # v1.2.0
+        uses: elixir-cloud-aai/.github/actions/publish-release@dcd7fa1486ed33b3d7f680d00510de71bfbfb82e # v1.3.0
         with:
           notes: docs/releases/${{ needs.prepare.outputs.version }}.md
           commit: ${{ needs.prepare.outputs.sha }}
